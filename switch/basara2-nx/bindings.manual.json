@@ -1,0 +1,11 @@
+{
+ "AICheckInit_80124094": "0x80371FE4",
+ "DSPAddTask_8015d50c": "0x8037DF88",
+ "EXIInit_80168fa0": "0x80396490",
+ "GX__SetDrawSync_8016e9fc": null,
+ "GX__SetIndTexMtx_80171814": "0x80383E00",
+ "OS__ExceptionInit_801a00e0": "0x8035AA5C",
+ "OS____InitMemoryProtection_801a7dfc": "0x80361040",
+ "OS____InterruptInit_801a661c": "0x8035FFAC",
+ "SIInit_801b2de0": "0x8039779C"
+}

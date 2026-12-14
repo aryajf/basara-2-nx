@@ -1,0 +1,780 @@
+# Status port basara2-nx
+
+Terakhir diperbarui: 12 Desember 2026.
+
+## Ringkasan
+
+| Fase | Status |
+|---|---|
+| 0. Lingkungan | **Selesai.** WSL2 + devkitPro + .NET 8 + UAM + Dolphin. Bisa dipasang ulang dengan `tools/setup-wsl.sh` |
+| 1. Pengenalan disc | **Hampir selesai.** Lihat [FACTS.md](FACTS.md). Controller sudah pasti (Wii Remote + Nunchuk, Classic Controller). Sisa: fps asli (perlu bermain di Dolphin) |
+| 2. Spike kelayakan | **Selesai.** Game berjalan di Switch sejak uji ketujuh |
+| 3. Bring-up | **Berjalan.** Tekstur karakter hilang (belum diketahui sebabnya), bayangan belum diidentifikasi |
+| 4. Gameplay | Sebagian: menu setting (keybinding, backup save) ada di build kedelapan, belum diuji |
+| 5. Performa | Alat ukur siap (statistik di layar, profiler 30 detik); belum ada angka dari Switch |
+| 6 | Belum |
+
+## Fase 2: hasil sejauh ini
+
+### Translator
+
+- `wiinx-new-game` membuat proyek dari disc hasil ekstrak (sekarang `output\disc`, dulu `D:\basara2-nx\disc`).
+- Pemindaian: **304 native SDK ter-bind** (299 masuk tabel registrasi runtime),
+  61 global SDK, dan layout scheduler OS ditemukan otomatis.
+- Peta fungsi: 19.178 titik awal, 1.609 di antaranya bernama (dari database
+  simbol libdol-nx).
+- **19.457 fungsi diterjemahkan** ke C++ dalam mode ketat (tanpa instruksi yang
+  dilewati), dibagi menjadi 72 shard (415 MB kode C++). Waktu terjemahan sekitar
+  2,5 menit.
+
+Dua masalah ditemukan dan diperbaiki di jalan:
+
+1. **`ps_add.` / `ps_neg.`**: kode asm paired-single Capcom memakai bentuk
+   *record* yang belum dikenal translator. Diperbaiki dengan
+   `patches/libdol-nx/0001-translator-accept-paired-single-record-forms.patch`.
+2. **Binding `memset` palsu** di `0x800044C0`. Signature-nya cocok dengan string
+   "Metrowerks Target Resident Kernel" di `.init`, sehingga translator membuat
+   fungsi palsu yang berjalan terus ke tabel exception. Binding itu dibuang
+   (otomatis di `tools/build-basara.sh`).
+
+### Build
+
+- **`basara2-nx.nro` jadi**: 110.074.053 byte, tanpa error. ELF: 108 MB text,
+  1,9 MB data. Nama di homebrew menu "Sengoku Basara 2 Heroes (Japan)", versi
+  1.0.0.
+- `wiinx-build` (libdol-nx `cmake/game`), renderer deko3d native
+  (`WIINX_NATIVE_GX`), IOS21. UAM ter-link (`dol_dk_compile_glsl` memanggil
+  `DekoCompiler::CompileGlsl`), jadi shader GX dikompilasi di konsol dan
+  disimpan ke `cache/shaders.pack`.
+- Waktu build penuh di laptop ini (Ryzen 5 3550H, WSL 7,6 GB RAM): sekitar
+  45 menit untuk 338 langkah. 72 shard terjemahan memakan sebagian besar waktu
+  (±0,6–0,8 GB RAM per job; `--jobs 6` aman). Build ulang tanpa perubahan
+  selesai dalam hitungan detik.
+- Folder siap-salin ke kartu SD: `output\sdmc\wii-nx\` berisi `.nro`,
+  `system/dsp_coef.bin`, dan `games/basara2-nx/disc` (junction ke
+  `output\disc`, jadi tidak memakan ruang dobel).
+- Salinan kode C++ hasil terjemahan untuk dibaca: `output\recomp\`
+  (lihat `BACA-SAYA.md` di sana).
+
+### Yang belum diketahui (perlu Switch)
+
+Gerbang Fase 2 adalah "game mencapai log/frame pertama". Itu hanya bisa dilihat
+dengan menjalankan `.nro` di Switch (tidak ada emulator Switch di PC ini, dan
+libdol-nx belum punya build PC). Cara uji pertama:
+
+1. Salin isi `output\sdmc\` ke root kartu SD, sehingga ada
+   `sdmc:/wii-nx/games/basara2-nx/basara2-nx.nro` dan `.../disc/sys/main.dol`.
+2. Jalankan dari homebrew menu lewat *title override* (tahan R saat membuka
+   sebuah game), bukan dari album/applet mode, supaya proses mendapat memori
+   penuh.
+3. Catat sampai mana: layar status libdol-nx, layar hitam, gambar pertama
+   (peringatan strap Wii / logo Capcom), atau crash ke HOME.
+4. Kirim balik folder `sdmc:/wii-nx/games/basara2-nx/logs/` (zip): `boot.log`
+   berisi milestone boot, OSReport game, pemakaian memori, dan error pertama.
+   Folder per-run berisi crash artifact (register, MEM1/MEM2).
+5. Opsional, untuk konsol yang hang: tulis IP PC ke
+   `sdmc:/wii-nx/config/loghost.txt` lalu jalankan `tools/listen-log.ps1` di PC.
+
+## Uji pertama di Switch (12 Desember 2026): crash sebelum kode game
+
+Switch OLED, Atmosphère + HOME menu kustom CardsNX/HomeNX. Rantai launch:
+hbloader (title override `01004C4F46000000`) → HomeNX-Loader → `sdmc:/switch/basara2-nx.nro`.
+
+- Gejala: langsung *force close*. `boot.log` kosong, `console.log` 4 baris.
+- Laporan Atmosphère `01796899179_01004c4f46000000.log`: **Data Abort** di
+  `memset`, dipanggil dari `RuntimeMain → consoleInit → framebufferCreate →
+  nvInitialize → tmemCreate` (libnx). Alamat yang gagal `0x5f2bf3000` adalah
+  byte pertama blok 8 MiB yang baru saja dikembalikan `memalign`. Artinya
+  allocator membagikan heap yang tidak ter-map RW. Kode game belum berjalan
+  sama sekali.
+- Sudah disingkirkan:
+  - SaltyNX: tidak menyuntik proses ini ("PID 139 is not allowing debugging").
+  - HomeNX-Loader: `svcSetHeapSize` hanya dipanggil di jalur tanpa heap override.
+  - hbloader: pembagian heap untuk NRO kita tepat (`total_size` = `nro_size` = `0x6aa7000`).
+  - Address space 36-bit: memang default hbloader resmi.
+- `boot.log` kosong karena runtime menahan baris log di buffer 250 ms. Sudah
+  diubah: flush per baris selama 60 detik pertama (patch 0002).
+
+**Build diagnostik** (`native/basara2_heapcheck.cpp` + patch 0002):
+`__libnx_initheap` diganti versi yang memindai seluruh heap dari loader dengan
+`svcQueryMemory` sebelum ada alokasi apa pun. Kalau ada ekor yang tidak ter-map,
+heap diperbesar lagi. Kalau ada lubang, hanya bagian bersih terbesar yang
+dipakai. Pemeriksaan diulang sebelum dan sesudah `consoleInit` (termasuk uji
+`memalign` 8 MiB tanpa menyentuh memorinya). Semua hasil ditulis ke
+`logs/heap.log`.
+
+## Uji kedua (build diagnostik): lewat consoleInit, berhenti di NAND
+
+- Muncul tulisan "GITHUB | NX-MOD | WII-NX" (layar status runtime), lalu keluar.
+- `heap.log`: heap 3.173 MiB dari loader **bersih** saat masuk (0 bagian rusak),
+  uji `memalign` 8 MiB OK, `consoleInit` berhasil. Penyebab crash pertama belum
+  terulang. Pemeriksa heap tetap dipasang dan akan melapor kalau terjadi lagi.
+- `boot.log`/`console.log`: memori tamu ter-map (MEM1 24 MB, MEM2 128 MB),
+  IOS21, section data DOL dimuat, `SystemBridge::Initialize done` (308 ms).
+  Lalu berhenti dengan
+  `Unable to initialize managed NAND: no bootstrap payload found`.
+  Kode game belum mulai (`guest=0x00000000`).
+- Penyebab: runtime butuh `sdmc:/wii-nx/system/bootstrap/shared2/wc24/` (11 file
+  bebas dari Dolphin, ada di `libdol-nx/data/wii/shared2`) untuk membuat NAND
+  baru. SYSCONF, database Mii, dan `setting.txt` dibuat sendiri oleh runtime.
+- Perbaikan: `tools/build-basara.sh --stage` sekarang ikut menyalin folder itu.
+  Folder siap-salin di PC: `output\sdmc\wii-nx\system\bootstrap\`.
+
+## Uji ketiga: kode game mulai jalan, berhenti di `__OSInterruptInit`
+
+- Layar hitam, lalu keluar. NAND baru berhasil dibuat (`system/nand/shared2`,
+  `title`).
+- `boot.log`: NAND root ready (425 ms), disc prescan done (516 ms), grafis
+  deko3d siap (554 ms), **`invoking guest entry point` (596 ms)**. Kode Basara
+  hasil terjemahan mulai berjalan.
+- `crash_access_violation.txt`: `addr=0xCD000034 reason=MMIO write blocked (non-GPU)`,
+  dipanggil dari `0x8035FFAC` ← `OSInit` (`0x8035A658`) ← `__start`.
+  `0xCD000034` = `HW_PPCIRQMASK` (Hollywood). `0x8035FFAC` adalah
+  `__OSInterruptInit`: menulis `0xF0` ke mask PI dan `0x40000000` ke
+  `HW_PPCIRQMASK`.
+- Akar masalah: runtime hanya mengemulasikan register VI, MI, CP, PE, PI, SI,
+  EXI, dan FIFO GPU. Register lain (Hollywood `0xCD0000xx`, DSP, DI, AI) harus
+  ditangani native. Fungsi-fungsi SDK itu tidak ter-bind karena signature SDK
+  2006 game ini tidak cocok.
+- Perbaikan: `bindings.manual.json` berisi 9 binding yang dicari manual dan
+  diverifikasi dari register yang disentuh, string, dan pola panggilan:
+  `__OSInterruptInit`, `__OSInitMemoryProtection`, `EXIInit`, `SIInit`,
+  `DVDInit`, `OSExceptionInit`, `DSPAddTask`, `GXSetIndTexMtx`, `AICheckInit`.
+  Ditolak: 6 helper internal `nand*`, yang kebetulan bernama mirip API publik
+  `NAND*`. Libdol-nx sendiri mencatat binding semacam itu merusak save.
+- Pemindaian semua fungsi yang menyentuh register tak-teremulasi
+  (`mmioscan.py`): sisanya handler interrupt (`__AIDHandler`, `__DSPHandler`,
+  `IpcReplyHandler`, `__OSDispatchInterrupt`), yang juga tidak di-bind di MKW
+  dan tidak dijalankan runtime. Lalu `AIStopDMA` (`0x80371FC0`), yang belum
+  punya native di libdol-nx; hanya dipakai saat audio dimatikan.
+
+## Uji keempat: game berjalan, macet menunggu file AFS
+
+- Tidak keluar lagi. Overlay "0 fps / 0 ms" tampil, layar hitam.
+- OSReport game sendiri muncul: "Revolution OS", "Kernel built: Apr 24 2007",
+  "Memory 152 MB", arena MEM1/MEM2, banner SDK OS, SC, GX, AX, KPAD. VI
+  dikonfigurasi (NTSC, framebuffer 448x392), deko3d menampilkan, audio mengirim
+  wavebuf pertama, callback retrace game jalan terus (#12000 di detik ke-64).
+- Lalu `Warning: DVDOpen(): file 'linkDt01.afs' was not found under .`, dan
+  watchdog: thread utama diam di `0x803EDB9C` (loop tunggu CRI ADX,
+  `adxt_exec_tsvr` di stack). Dua thread lain hanya bangun-tidur di
+  `vi.retraceQueue`.
+- Penyebab: binding manual `DVDInit` (uji ketiga) **salah langkah**. Native
+  `DVDInit` menerbitkan FST runtime ke `0x80000038`, tapi hanya memanggil
+  `__DVDFSInit` milik game kalau global `dvd.__DVDFSInit` dikenal, dan di
+  `globals.json` kita tidak ada. Akibatnya `FstStart` di game tetap kosong dan
+  setiap `DVDOpen` gagal.
+- Perbaikan: binding `DVDInit` dicabut. `DVDInit` milik game memanggil
+  `DVDLowInit` (native, menerbitkan FST), lalu `__DVDFSInit` (`0x803663F0`,
+  membaca `0x80000038`), persis urutan yang benar. `DVDInit` tidak menyentuh
+  register hardware, jadi binding itu memang tidak perlu.
+- Pelajaran: native yang menggantikan fungsi init bisa melewati efek samping
+  yang dibutuhkan kode game lain. Binding manual hanya untuk fungsi yang
+  terbukti menyentuh hardware.
+
+## Uji kelima: file AFS terbuka, macet di frame-pacing (breakpoint FIFO GX)
+
+- Tidak keluar. Overlay "0 fps / 7082 ms": game sempat menampilkan 3 frame
+  (`presents=3`) lalu berhenti.
+- Perbaikan DVD berhasil: banner `<< RVL_SDK - DVD >>` muncul, tidak ada lagi
+  "linkDt01.afs not found". Logika game berjalan: "CAPCOM Basara2Wii Flash
+  Memory System Ver.1.00", `REST MEM1/MEM2` (laporan alokasi memori game),
+  KPAD terbaca.
+- Watchdog: setelah detik ke-8 `runBits=0` (tidak ada thread yang siap).
+  Ring scheduler: hanya 3 thread CRI (VSync `0x8061FE50`, `0x80622168`, server
+  `0x8061E7F0`) yang bergiliran tiap retrace.
+- Dump MEM1 (`tools/analysis/threads.py`): thread utama `0x805A0E98` dan
+  `0x805768B0` WAITING di antrean `0x805768A8` = `obj+144` milik pengelola
+  frame Capcom (`obj` = `*(r13-23968)` = `0x80576818`). Isinya `flag1=0`,
+  `flag2=0`, satu frame menunggu di ring.
+- Protokolnya (setup `0x80338EB0`): `GXSetBreakPtCallback(0x80344E74)`,
+  VI pre-retrace `0x80344E6C`, post-retrace `0x80344E08`. Callback breakpoint
+  (`0x8033841C`) mengeluarkan frame yang selesai dari ring dan membangunkan
+  thread utama. Callback ini dipanggil oleh **interrupt CP saat GPU mencapai
+  breakpoint FIFO**, yang tidak diemulasikan renderer native libdol-nx (FIFO
+  langsung diproses saat ditulis). Thread utama pun tidur selamanya. Token
+  draw-sync sendiri berfungsi (3 swap XFB sempat terjadi).
+- Perbaikan: `native/basara2_gxbreakpt.cpp`. `GXSetBreakPtCallback`,
+  `GXEnableBreakPt`, dan `GXDisableBreakPt` diganti native yang mencatat
+  breakpoint. VI pre-retrace game (`0x80344E6C`) diganti native yang lebih dulu
+  mengirim callback breakpoint (seperti interrupt, karena FIFO selalu sudah
+  terproses), lalu menjalankan badan pre-retrace asli (`0x803385F8`). Native
+  ini memakai alamat Basara sendiri; `wiinx-make-bindings` memberinya entri
+  identitas di tabel binding. Beberapa kejadian pertama dicatat di `boot.log`
+  sebagai `[basara2] gx breakpoint ...`.
+- Juga: isi `D:\basara2-nx` dipindah ke `output\` di repo (diabaikan git).
+
+## Uji keenam: breakpoint terkirim, macet di token draw-sync
+
+- Overlay "0 fps / 7120 ms", `presents=4` (satu frame lebih banyak).
+- `boot.log`: `[basara2] gx breakpoint callback 0x80344E74`, lalu `armed` dan
+  `fired` dua kali. Emulasi breakpoint bekerja.
+- Dump MEM1: pengelola frame `flag1=1` (breakpoint diterima), `flag2=0`,
+  token terakhir `@140=0`. preCb (`0x803385F8`) hanya menukar XFB dan menyetel
+  `flag2` kalau `GXReadDrawSync()` (`0x803817E0`, baca `PE_TOKEN` `0xCC00100E`)
+  lebih besar dari token terakhir.
+- Penyebab: di Basara `GXSetDrawSync` (`0x8038172C`) di-bind ke native libdol-nx
+  `GX__SetDrawSync_8016ed08`, yang mengurus status GX tapi **membuang token**.
+  `PE_TOKEN` tetap 0, jadi `flag2` tidak pernah 1.
+- Perbaikan (`native/basara2_gxbreakpt.cpp`): native `GXSetDrawSync` khusus
+  Basara memanggil native libdol-nx itu, lalu menulis token ke `PE_TOKEN`
+  (FIFO selalu sudah terproses, sama seperti breakpoint). Binding lama dicabut
+  lewat `"GX__SetDrawSync_8016e9fc": null` di `bindings.manual.json`; skrip build
+  sekarang mendukung `null` untuk mencabut binding.
+- Jalur token hanya dipakai pengelola frame: `GXSetDrawSync` dipanggil hanya
+  dari akhir frame (`0x80338FBC`), `GXReadDrawSync` hanya dari preCb, dan callback
+  draw-sync/draw-done hanya disentuh `__GXShutdown`.
+
+## Uji ketujuh: game berjalan
+
+- Game masuk dan bisa dimainkan. Masalah yang dilaporkan: **tekstur karakter
+  hilang**, tombol Capture menolak ("Unable to take a capture now"), FPS belum
+  diketahui.
+- `boot.log` terpotong di detik ke-5 padahal game jalan sekitar satu menit
+  (`ring.txt` sampai 60 detik). `fflush` hanya menyerahkan data ke file system
+  kartu; panjang file baru tersimpan saat di-commit, dan game ditutup lewat
+  HOME. Akibatnya baris statistik renderer (`gx-native: ...` tiap 60 frame)
+  tidak pernah terbaca.
+- Analisis statis tekstur: game memakai tekstur CI biasa
+  (`GXInitTlutObj` → `GXLoadTlut` → `GXInitTexObjCI` → `GXLoadTexObj`), tidak
+  memakai preload TMEM maupun `GXSetZTexture`. Render-to-texture (`GXCopyTex`)
+  dipakai dua fungsi efek besar (`0x800A9F84`, `0x800AA8F8`, lewat tabel di
+  `0x80018CBC`). Renderer menggambar tekstur yang gagal dibaca (format tidak
+  dikenal, palet belum dimuat, data di luar memori) sebagai **tekstur putih**,
+  yang cocok dengan gejala "tekstur hilang", tapi belum terbukti.
+- Bayangan: tidak ada string "shadow"/影 di DOL, dan 14 pemanggilan langsung
+  `GXSetBlendMode` tidak ada yang memakai mode subtract. Bayangan diatur lewat
+  sistem material engine; perlu tangkapan layar dan log untuk menemukannya.
+
+## Build kedelapan (belum diuji): menu setting, screenshot, profiler, ikon
+
+Patch `patches/libdol-nx/0003-port-menu-hooks-profiler-and-nro-details.patch`
+hanya menambah *hook* lemah di toolkit; menu lengkapnya ada di
+`switch/basara2-nx/native/basara2_portmenu.cpp`.
+
+- **Menu setting**: tahan **L + R + Minus + Plus** bersamaan (buka/tutup; B juga
+  menutup). Game tetap berjalan di belakang tapi tidak menerima tombol. Selama
+  L dan R ditahan, Plus/Minus tidak diteruskan ke game supaya game tidak ikut
+  pause.
+  - GAME: tampilan FPS (mati / angka / statistik lengkap), backup dan pulihkan
+    save game (3 slot di `games/basara2-nx/save_backup/`), profiler 30 detik,
+    keluar dari game dengan rapi.
+  - GRAPHIC: resolusi render terpisah untuk handheld dan docked (Auto,
+    640x480, 854x480, 960x540, 1280x720, 1600x900, 1920x1080), plus info mode
+    dan resolusi render yang sedang dipakai.
+  - CONTROLLER: tombol Switch untuk tiap tombol Classic Controller (kiri/kanan
+    untuk mengganti, A untuk "tekan tombol baru" dengan tukar otomatis), reset.
+  - Tersimpan di `games/basara2-nx/port_settings.ini`.
+  - Save state sengaja tidak ada: thread game adalah fiber host yang stack-nya
+    berisi pointer host, dan renderer/audio/DVD punya state host sendiri, jadi
+    menyalin memori game tidak bisa mengembalikan satu momen permainan.
+- **Screenshot**: `appletSetScreenShotPermission(Enable)` saat menu
+  diinisialisasi (frame pertama). Hasil dan tipe applet dicatat di `boot.log`
+  (`[menu] ready ...`).
+- **Statistik di layar** (opsi FPS "Statistik"): FPS, frame terlama, beban CPU
+  thread game (dari waktu idle scheduler) dan thread render, waktu tunggu
+  thread game ke renderer per frame, resolusi render, jumlah draw.
+- **Profiler**: sampling PC thread game dan thread render 1000x per detik
+  selama 30 detik ke `logs/pcsamples.bin` (file ditutup setelah selesai), plus
+  baris `[prof]` di `boot.log`. Dibaca dengan `tools/analysis/pcprof.py`
+  bersama ELF dari build yang sama.
+- **Log**: `boot.log` di-`fsync` tiap 2 detik, jadi tidak terpotong lagi saat
+  game ditutup lewat HOME. Tekstur yang gagal dibaca dicatat sebagai
+  `gx-texfail` (48 pertama).
+- **Ikon dan pembuat NRO**: ikon 256x256 dari `cover-art.jpg`
+  (`tools/make-icon.ps1` → `switch/basara2-nx/icon.jpg`), author "Javscode"
+  dari `switch/basara2-nx/nro.ini`. Gambar cover tidak di-commit.
+- NRO ini (110.131.880 byte, SHA-256 `78990807fca1…`) disalin ke kartu SD pada
+  12 Desember 2026 atas izin pengguna: mula-mula hanya ke
+  `wii-nx/games/basara2-nx/` (22:39), padahal homebrew menu menjalankan
+  `sdmc:/switch/basara2-nx.nro`, sehingga pengguna masih melihat build lama
+  (author nx-mod). Salinan di `switch/` diganti pukul 22:42. NRO lama dari kedua
+  tempat disimpan di `testing_logs/nro_backup/`. Daftar simbol untuk membaca hasil
+  profiler: `output/builds/78990807fca1/symbols.txt`.
+
+## Uji kedelapan (build menu): log lengkap, tiga masalah terbaca
+
+Log `testing_logs/run8/` (boot.log kini lengkap, 98 detik, berkat fsync).
+
+- **Screenshot**: `appletSetScreenShotPermission(Enable)` menjawab `rc 0x0`,
+  tipe applet 0 (Application, title override), tapi tombol Capture tetap
+  "Unable to take a capture now". Penolakan datang dari sistem/loader, bukan
+  dari izin NRO. Jalan keluar: screenshot buatan sendiri (lihat build
+  kesembilan).
+- **Save** ("memori Wii tidak cukup, tidak bisa menyimpan"): game membuka
+  `banner.bin` dan `basara2w.dat` di akar NAND, lalu
+  `ISFS: ioctlv cmd=0x0C ... failed: -101`. `NANDInit` pengganti libwii-nx
+  mengisi folder home/current NAND di alamat dari `globals.json`, tapi untuk
+  Basara hanya `nand.s_libState` yang ditemukan `wiinx-find-globals`. Folder
+  home tetap kosong, path relatif jatuh ke akar, dan `GetUsage("")` ditolak.
+  Callback `NANDCheckAsync` game (`0x803A52F4`, satu-satunya fungsi dengan batas
+  0x400/0x21/0x4400/0xFA0) menganggapnya error, sehingga muncul pesan "memori
+  penuh". Alamatnya: `s_homeDir` = `0x805C7500` (dari `nandGetHomeDir`),
+  `s_currentDir` = `0x804F3700` (dipakai `nandGenerateAbsPath`, isi awal "/" di
+  DOL). Keduanya ditambahkan ke `globals.json`.
+- **Karakter tidak tergambar** (bukan sekadar tekstur): tidak ada satu pun
+  `gx-texfail` dan tidak ada draw yang ditolak saat gameplay. Draw karakter
+  diproses tapi tidak terlihat. Penyebabnya belum diketahui; perlu trace GX
+  satu frame pertarungan.
+- **Performa pertarungan** (statistik renderer tiap 60 frame): sekitar 20–26
+  fps, 5.000–7.000 draw GX per frame (~420 draw GPU setelah digabung, ~440
+  display list, 200 KB data display list per frame). Thread render sibuk
+  ~98% (dekode perintah ~16 ms, kirim draw ~7,5 ms, sisanya ~14 ms per
+  frame); thread game ~30 ms per frame di luar waktu menunggu. Untuk 60 fps
+  keduanya harus di bawah 16,7 ms, jadi bukan soal batas 30 fps: frame yang
+  lebih dari 16,7 ms jatuh ke 30 (atau 20) karena sinkron dengan vsync.
+  Resolusi render kecil pengaruhnya karena yang berat adalah kerja CPU.
+
+## Build kesembilan (belum diuji)
+
+- `globals.json`: `nand.s_homeDir`, `nand.s_currentDir` (perbaikan save).
+  `tools/build-basara.sh` sekarang membuat ulang `native/guest_globals.cpp`
+  dengan `wiinx-make-globals` saat `--skip-translate`.
+- Screenshot sendiri: **ZL + ZR + Minus** atau menu GAME → Ambil screenshot.
+  XFB dibaca balik dari GPU dan disimpan sebagai BMP di
+  `games/basara2-nx/screenshots/`, dengan notifikasi kecil di layar.
+- Diagnosis otomatis: saat pertarungan pertama (≥2.500 draw per frame selama
+  ~10 detik), profiler 30 detik dan satu trace GX berjalan sendiri (bisa
+  dimatikan di menu). Trace GX kini juga mencatat posisi vertex setelah
+  matriks posisinya, untuk melihat apakah model karakter jatuh ke posisi
+  tak wajar.
+- NRO: SHA-256 `1f105bce775e…`, simbol di `output/builds/1f105bce775e/`.
+
+## Uji kesembilan: karakter gepeng terpecahkan, profil pertama dari Switch
+
+Pengguna memasang build kesembilan sendiri. Tombol Capture Switch sekarang
+berfungsi (izin dari `appletSetScreenShotPermission`), jadi pintas screenshot
+ZL + ZR + Minus dihapus atas permintaan pengguna (item menu tetap ada).
+`boot.log` kali ini dari jalan kedua yang singkat (log ditulis ulang tiap
+jalan); profil dan trace dari jalan pertama utuh di `testing_logs/run9/`.
+
+- **Karakter gepeng** ("texture aneh, gepeng di bawah"): di
+  `gx_trace_2820.txt` setiap draw model karakter punya posisi vertex dengan
+  **x == y** persis (mis. `pos -3.015 -3.015 -3.008`), sedangkan geometri statis
+  normal. Skinning dikerjakan CPU: `0x80165844` mencampur matriks tulang
+  berbobot, `0x801657C4`/`0x8016574C` mentransformasi vertex. Di
+  `0x801657C4` matriks tulang di-cache di f0..f7 dan hanya dimuat ulang kalau
+  tulangnya berganti. Analisis representasi FPR translator (forward
+  must-analysis) menyempitkan f0..f7 ke skalar di titik gabung loop karena
+  jalur masuk fungsi dianggap skalar: `f0.d = PPC_PsToScalarInline(f0.d)`
+  membuang ps1, lalu `PPC_PsFromScalarInline(f0.d)` membangun (m00, m00)
+  alih-alih (m00, m01). Kolom Y matriks jadi salinan kolom X.
+  Perbaikan (patch 0004, translator): analisis mundur "permintaan pasangan";
+  di titik gabung register tetap berpasangan bila ada pendahulu yang
+  berpasangan dan register itu dibaca sebagai pasangan sebelum ditulis ulang.
+  Jalur skalar dilebarkan (x → (x, x)). Test translator diperbarui
+  (`MixedScalarAndPairedPredecessors...`) dan ditambah test pola loop
+  skinning; enam kegagalan lain sudah ada sebelumnya (butuh proyek MKW).
+- **Profil pertempuran** (`pcsamples.bin`, 22 detik, `tools/analysis/pcprof.py
+  --stacks`): thread render sibuk ~62% (RunDraw 17%, ConvertVertices 9%,
+  texture_for 6%). Thread game: banyak waktu di overhead runtime. Penyebab
+  terbesar: di Switch `GuestFlat::RequiresCheckedAccess()` selalu benar, dan
+  `PpcLoadPairPsqFloatFastInline`/`PpcStorePairPsqFloatFastInline` lalu langsung
+  memanggil `Read64Slow`/`Write64Slow` tanpa mencoba tabel halaman. Setiap
+  `psq_l`/`psq_st` float (matematika vektor game, termasuk skinning dari
+  locked cache `0xE0000000`) melewati `ResolveDeferredReads`, yang mengunci
+  mutex walau daftar kosong (mutex + jalur lambat sekitar 15%). Lainnya:
+  `notify_one` (syscall) per display list ke thread render, `malloc` di
+  `gx_native::write`, `ldexpf` per elemen terkuantisasi.
+- Layar loading lambat: pembacaan DVD sudah async (worker thread), jadi yang
+  berat adalah kerja CPU game saat itu. Belum ada profil khusus loading.
+
+## Build kesepuluh (belum diuji)
+
+- Translator: perbaikan register berpasangan di titik gabung (karakter).
+- Runtime: `psq_l`/`psq_st` float lewat `Memory::Read64`/`Write64` (tabel
+  halaman dulu); `ResolveDeferredReads` keluar tanpa mutex bila tidak ada
+  pembacaan tertunda; antrean renderer hanya `notify` bila pihak lain sedang
+  menunggu; buffer FIFO dicadangkan; skala kuantisasi 2^n tanpa `ldexpf`.
+- **Breakpoint GX dikirim begitu frame selesai digambar**, bukan baru di
+  retrace berikutnya. Pengelola frame Capcom membangunkan thread utama dari
+  callback breakpoint saat XFB berikutnya kosong; dengan pengiriman saat
+  retrace, setiap frame di atas 16,7 ms menunggu retrace berikutnya, sehingga
+  game terkunci di 30 fps (lalu 20), yang dirasakan pengguna sebagai "mentok
+  30 fps" dan slowdown. Sekarang `WiinxGuestInterruptPoll` (hook baru di loop
+  idle scheduler dan safe point) mengirimnya saat thread render idle
+  (`WiinxGxRenderIdle`, setelah `submit()` saat breakpoint dipasang). Retrace
+  tetap jadi cadangan, dan juga menunggu thread render selesai.
+- `boot.log` jalan sebelumnya disimpan sebagai `boot.prev.log`.
+- Log/panel statistik: waktu thread render menunggu gambar layar (display)
+  dan menunggu GPU di akhir frame, per frame - untuk layar loading.
+- Menu: pintas ZL + ZR + Minus dihapus.
+- NRO: 111.917.736 byte, SHA-256 `846bf97feed6…`, simbol di
+  `output/builds/846bf97feed6/`. Diverifikasi: kode `func_801657C4` hasil
+  terjemah ulang memakai pasangan matriks utuh; loop idle scheduler dan
+  `GuestSafePoint` memanggil `WiinxGuestInterruptPoll`. Patch 0001–0004
+  terpasang bersih di commit yang dipin dan menghasilkan pohon yang identik.
+
+## Uji kesepuluh (build kesepuluh): karakter memanjang, 30 fps pas
+
+Log `testing_logs/run10/` (boot.log lengkap 124 detik, trace `gx_trace_4200`,
+profil 29 detik).
+
+- **Karakter "memanjang"** (paku-paku merah/ungu melintang layar): di trace,
+  vertex model karakter kini NaN/inf/raksasa (`nan 14.72 -2.26`,
+  `773888.06 773888.06 440`). Perbaikan translator build 10 mempertahankan
+  pasangan di titik gabung tingkat blok, tetapi **phi SSA** di kepala loop
+  masih memakai aturan lama (berpasangan hanya kalau semua sumber
+  berpasangan) dan menandai f0..f7 skalar. Akibatnya tepi `801657DC → 8016580C`
+  (tulang sama) melebarkan dengan `PsFromScalar` sebuah register yang
+  sebenarnya berisi pasangan dari iterasi sebelumnya: bit pasangan dibaca
+  sebagai double → NaN. Diperbaiki: phi ikut keputusan gabung blok. Test
+  translator `LoopCarriedPair...` kini memeriksa tidak ada pelebaran setelah
+  kepala loop. Hasil terjemah ulang diperiksa: pelebaran hanya di blok masuk
+  fungsi untuk `0x801657C4`, `0x8016574C`, `0x80165844`.
+- **Screenshot**: kali ini `appletSetScreenShotPermission` ditolak
+  (`rc 0x3F680`), padahal di run 9 diterima (`rc 0`). Di kartu SD muncul
+  `hbmenu.nro.homenx-original` (HomeNX terpasang sejak run 9), jadi cara
+  peluncuran kemungkinan berubah. Build berikutnya mencoba ulang tiap 5 detik
+  dan mencatat jawabannya.
+- **Save**: pemeriksaan ruang NAND kini memakai folder home yang benar;
+  folder yang tidak ada dijawab -106 (dilewati game). Game tidak mencoba
+  menyimpan di run ini.
+- **Pertarungan ramai**: tepat 30,0 fps (60 frame per ~2.000 ms). Thread
+  render sibuk ~65%, tidak menunggu GPU (0 ms), menunggu layar 8 ms per 60
+  frame. Thread game tidur 23%, jadi ~25 ms kerja per frame; 30 fps pas adalah
+  kuantisasi double-buffer XFB (juga terjadi di Wii asli bila frame > 16,7 ms).
+  Profil (`pcprof.py`, atribusi pc→lr): `GuestSafePoint` →
+  `VI_HLE_ProcessRetracesDeferred`/alarm/audio menyalin konteks CPU penuh dan
+  mengurung penundaan scheduler di setiap safe point walau tidak ada yang
+  jatuh tempo (~10–14%); native `PSMTXConcat` me-resolve pointer 60 kali per
+  panggilan (~7%); `malloc` dari antrean renderer (~2%). Mutex jalur lambat
+  sudah hilang (dari ~15% ke ~2%).
+
+## Build kesebelas (belum diuji)
+
+- Translator: phi mengikuti gabung blok (perbaikan karakter memanjang).
+- Runtime: `VI_HLE_ProcessRetracesDeferred` keluar dini bila retrace belum
+  jatuh tempo; layanan `GuestSafePoint` paling sering tiap 0,5 ms;
+  `PSMTXConcat`/`PSMTXCopy`/`PSMTXIdentity` membaca/menulis matriks utuh;
+  kolam buffer FIFO renderer 512.
+- Menu: izin screenshot dicoba ulang tiap 5 detik selama ditolak.
+- NRO: SHA-256 `062a1eb4c0c5…`, simbol di `output/builds/062a1eb4c0c5/`.
+  Patch 0004 diperbarui (10 berkas); patch 0001–0004 terpasang bersih dan
+  menghasilkan pohon yang identik.
+
+## Uji kesebelas (build kesebelas): karakter benar, pertarungan ramai terikat render
+
+Log `testing_logs/run11/` (boot.log, empat trace GX pertarungan, profil 29
+detik), 8 capture di `run11/album`.
+
+- **Karakter dan objek**: sudah benar (tidak gepeng, tidak memanjang).
+- **Capture**: `appletSetScreenShotPermission` diterima lagi (`rc 0x0`);
+  tombol Capture berfungsi.
+- **Save**: dialog "belum ada save data, mulai tanpa save?" muncul (wajar untuk
+  pemain baru); tidak ada lagi "memori penuh".
+- **Pertarungan ramai 19–26 fps, terikat thread render**: thread render sibuk
+  90–95%, perintah 22–33 ms per frame untuk 5.000–7.500 draw GX yang menjadi
+  hanya 240–430 batch GPU. Jadi biaya **per draw GX** yang dominan, bukan GPU
+  (tunggu GPU 0 ms). Profil thread render: `RunDraw` 28%, `ConvertVertices`
+  15,5%, `texture_for` 7,5%, `memmove` 6%, dan fungsi kecil yang **tidak
+  di-inline** (`ReadComp` 3,8%, `AttrType` 3,7%, `Be16` 2,9%, `AttrSize`
+  2,8%, `CompSize`, `Bits`, ...). Penyebabnya: pustaka `wiinx_format`,
+  `wiinx_sdk`, `wiinx_nw4r`, `wiinx_egg`, `wiinx_core` dikompilasi `-fPIC`
+  tanpa `-fvisibility=hidden` (didefinisikan sebelum opsi runtime), sehingga
+  GCC menganggap setiap fungsi global bisa diganti (semantic interposition)
+  dan tidak meng-inline satu pun.
+- **Thread game**: 12,7% tidur (menunggu render). Sisa overhead: timebase guest
+  lewat `steady_clock`/`clock_gettime` tiga kali per `OSGetTime` (~5–6%),
+  salinan konteks CPU untuk alarm yang belum jatuh tempo (`memmove` 3,8%).
+- **Loading sebelum pertarungan (54–70 dtk) dan cutscene (71–80 dtk)**: thread
+  render 97–99% sibuk tetapi perintah + draw GPU hanya ~80 ms dari 1.850 ms per
+  60 frame; sisanya belum terbaca (build 12 mencatat waktu per jenis paket).
+- **Splash**: teks boot `GITHUB | NX-MOD | WII-NX` (~0,5 dtk), lalu layar hitam
+  ~7,5 dtk selama game memuat (tidak ada present dari 1,2 dtk sampai 8,7 dtk),
+  lalu layar strap Wii (`cBootStrap`, vtable `0x804AAAB0`, `move()` di
+  `0x80032C70`; tahan 1.200 frame atau tombol setelah 60 frame).
+
+## Build ke-12 (belum diuji)
+
+- **Splash pemain** (`splashscreen.jpg` → `tools/make-splash.ps1` →
+  `splash.rgba` 1280x720 RGBA di folder game SD): tampil sejak boot dengan
+  framebuffer libnx (menggantikan teks), tetap di layar sampai deko3d
+  mengambil alih, lalu dilapis di atas setiap frame (overlay `scale 0` =
+  direntang layar penuh) sampai layar strap selesai, kemudian memudar 0,4 dtk.
+  Tanpa file, teks boot kembali.
+- **Layar strap Wii dilewati**: native `Basara2_BootStrapMove` (0x80032C70)
+  menjalankan state yang sama lewat vtable, dengan "tombol ditekan" sejak frame
+  pertama langkah 1 (counter = 1200, fade-in dibalik), jadi alur game sama
+  persis seperti setelah menekan A.
+- **Frameskip otomatis** (menu GRAPHIC, bawaan Auto): bila satu frame memakan
+  thread render > 16 ms sementara thread game menunggu, frame berikutnya dibaca
+  tetapi tidak digambar (tanpa konversi vertex, draw GPU, salinan EFB, present);
+  tidak pernah dua berturut-turut. Panel statistik menampilkan `skip N`.
+- **Renderer**: `-fno-semantic-interposition` untuk pustaka core/format/accel;
+  layout atribut dan rencana konversi vertex disimpan per tabel VAT (bukan
+  dihitung ulang per draw); konversi per atribut dengan pembaca yang dipilih
+  sekali; buffer ekspansi indeks hanya tumbuh; `guest_bytes` lewat page table
+  dulu. Test host GX (6) lulus.
+- **Thread game**: timebase guest langsung dari `CNTPCT_EL0`; alarm deferred
+  keluar dini bila kepala antrean belum jatuh tempo (tanpa menyalin konteks).
+- **Diagnosis**: baris `gx-native: by kind:` per 60 frame (FIFO, display list,
+  salinan tekstur, salinan display, present, frame tak digambar).
+- NRO: SHA-256 `279410724ed1…`, simbol di `output/builds/279410724ed1/`.
+  Diperiksa di ELF: `RunDraw` tidak lagi memanggil `Be16`/`AttrType`/
+  `PackedAttrSize` per draw, `ConvertVertices` hanya memanggil `ReadColor`,
+  `PPC_Mftb` membaca `cntpct_el0`, dan semua hook baru terhubung. Patch 0005
+  (10 berkas); 0001–0005 terpasang bersih dan menghasilkan pohon yang identik.
+- Di kartu SD dibutuhkan juga `games/basara2-nx/splash.rgba` (3,5 MB).
+
+## Uji ke-12 (build ke-12): splash jalan, thread render tidak lagi penghambat utama
+
+Log `testing_logs/run12/` (boot.log 160 detik, profil 29 detik saat bertarung),
+3 capture di `run12/album`. Overlay Horizon OC: CPU 1020 MHz beban 91%, GPU
+307 MHz beban 65%.
+
+- **Splash**: dibaca 142 ms setelah boot; layar strap dilewati (state 0 di
+  8,6 dtk, "skipped at step 1", state 2 di 8,8 dtk); splash hilang di 9,2 dtk.
+- **Pertarungan**: 60 frame per 1,0–2,3 dtk (26–60 fps; satu segmen 6.750
+  draw/frame tepat 60 fps). Thread render kini **menganggur 37%** (sebelumnya
+  ~5%): `ConvertVertices` 15,5% → 6,4%, `RunDraw` 28% → 20,5%. Thread game
+  hampir tidak pernah menunggu render (tunggu frame 0 ms), jadi penghambatnya
+  kini **thread game** (~25 ms kerja per frame) plus kuantisasi retrace: frame
+  di atas 16,7 ms tampil 30 fps, di atas 33,3 ms 20 fps (capture: 20 FPS 57 ms).
+  Thread game tidur 22% menunggu retrace.
+- **Overhead thread game yang tersisa**: `OSSleepThread` memformat jejak dengan
+  `snprintf` di setiap tidur, dan `SwitchTraceRing` memanggil `snprintf` +
+  `clock_gettime` di setiap baris; early-out retrace VI masih lewat
+  `steady_clock`. Reverb AXFX (`func_80376514`, setelah `AXFXReverbHiExpInit`)
+  ~2%. `PpcFmaddsInline` (fmadds akurat) tidak di-inline, ~2%.
+- **Loading sebelum pertarungan** (59–75 dtk): ~60 fps; `present` 900 ms per
+  60 frame karena `frame_end` menunggu fence GPU (beban GPU layar loading),
+  frameskip melewati 25–27 frame per 60. Tidak memperlambat loading.
+- Satu jeda 7 dtk (150 dtk) saat trace GX pertarungan ditulis ke kartu SD
+  (diagnosis otomatis, sekali per sesi).
+
+## Build ke-13 (belum diuji)
+
+- **Menu GRAPHIC baru**: Anti-aliasing (Mati/FXAA, pass pasca-proses di
+  present), Penajaman layar (Mati/Rendah/Tinggi, unsharp mask), Filter tekstur
+  (Bawaan/Bilinear/Nearest), Anisotropic filtering (Mati–16x), Detail tekstur
+  LOD (Normal/Tajam/Sangat tajam/Halus/Sangat halus), Cek perubahan tekstur
+  (Akurat/Cepat: dicek ulang tiap 4 frame, tanpa hash penuh), Frameskip
+  (Mati/Auto/Selalu). Tersimpan di `port_settings.ini`.
+- **Breakpoint GX seperti hardware**: thread game dan render sama-sama
+  menganggur ~35% di pertarungan (sampel `clock_gettime`/VI/alarm di thread
+  game ternyata sebagian besar loop idle scheduler), tanda keduanya saling
+  menunggu. Breakpoint dikirim saat thread render *kosong*, jadi juga menunggu
+  perintah frame berikutnya yang sudah diantrekan game. Kini antrean diberi
+  tanda saat `GXEnableBreakPt`, dan breakpoint terpicu begitu semua paket
+  sebelum tanda itu selesai (`WiinxGxRenderMark`/`WiinxGxRenderReached`).
+- **Thread game**: jejak tidur dan ring trace tanpa `snprintf`/`clock_gettime`;
+  early-out retrace VI dari `CNTPCT_EL0`.
+- **Jeda 7 dtk di 144–151 dtk**: waktu perintah 23x normal dengan draw lebih
+  sedikit; dugaan: atribut terindeks dicari satu per satu (jendela array gagal
+  dipetakan). Log `by kind` kini menghitung pencarian satu per satu itu.
+- **Thread render**: jendela memori array vertex disimpan per array (bukan
+  lookup per draw), penyalinan atribut per ukuran tetap.
+- **Diagnosis**: `gx-tex:` per 60 frame (tekstur yang di-hash penuh setelah
+  invalidate).
+- MSAA belum: EFB perlu di-resolve sebelum setiap salinan EFB (efek, bayangan);
+  untuk SSAA pilih resolusi handheld 1920x1080.
+- NRO: SHA-256 `7a803fd06a1f…`, simbol di `output/builds/7a803fd06a1f/`.
+  Diperiksa di ELF: `GXEnableBreakPt` mengambil tanda antrean, breakpoint
+  memeriksa `WiinxGxRenderReached` (2 tempat), opsi grafis dibaca di sampler,
+  cek tekstur dan present, `post_present` dipanggil dari present. Test host GX
+  (6) lulus. Patch 0005 (13 berkas); 0001–0005 terpasang bersih dan menghasilkan
+  pohon yang identik.
+
+## Uji ke-13 (build ke-13): macet di splash
+
+Log `testing_logs/run13/` (boot.log berhenti di 1,3 dtk karena tidak sempat
+di-fsync; `crash_noframes.txt` dan `crash_stuck.txt` dari watchdog).
+
+- **Macet**: sejak 1,3 dtk tidak ada lagi pergantian thread guest (ring trace
+  berhenti), watchdog: "no frame drawn for eight seconds", lalu "the guest
+  stayed in 0x80363788 for ten seconds". Penyebab: early-out retrace VI di
+  build 13 membandingkan `CNTPCT_EL0` (ns sejak boot konsol) dengan tenggat
+  dari `steady_clock`, padahal `clock_gettime` libnx menambahkan detik RTC saat
+  proses mulai. Setiap retrace tampak belum jatuh tempo, tidak ada yang dikirim
+  dari safe point, dan game yang menunggu retrace dalam loop tidak pernah
+  keluar. Diperbaiki: selisih kedua jam diambil sekali.
+- **Kedipan hitam di splash**: log "presenting from 1920x1080 images" ternyata
+  pembuatan swapchain, bukan present. Begitu deko3d mengambil layar (1,2 dtk),
+  framebuffer splash dilepas, dan tidak ada present sampai frame game pertama
+  (~8,7 dtk): beberapa detik hitam di antara dua tampilan splash.
+
+## Build ke-14 (belum diuji)
+
+- Perbaikan macet di atas (`vi.cpp`).
+- Splash dipresent sekali tepat saat deko3d mengambil layar (`initialize()`,
+  dipanggil GXInit sebelum thread render ada): tidak ada lagi layar hitam.
+- **Tab bahasa (LANGUAGE)**: English (bawaan), Bahasa Indonesia, 日本語,
+  Русский untuk seluruh menu, panel statistik dan pesan. Teks di
+  `native/basara2_menu_text.inc` (tabel per `TextId`, urutan diperiksa saat
+  kompilasi). Font: `tools/make-menu-font.ps1` merender glyph yang dipakai
+  (407: ASCII, Kirilik, Jepang) dari Yu Gothic UI Semibold menjadi atlas alpha
+  `native/basara2_menu_font.inc` (git-ignored), dijalankan otomatis oleh
+  `build-basara.sh` lewat interop WSL bila teksnya lebih baru. Tanpa atlas,
+  font konsol (ASCII). Menu kini digambar 2x (960x520), tampil 100% handheld
+  dan 150% docked (overlay `scale` >= 100 = persen, difilter).
+- NRO: SHA-256 `693602d773eb…`, simbol di `output/builds/693602d773eb/`.
+  Diperiksa di ELF: early-out VI menghitung selisih jam sekali (guard statis,
+  `steady_clock` lalu `cntpct_el0`), `initialize()` memanggil
+  `SwitchBootSplashRelease`, `initialize_screen`, lalu `present_now`; teks dan
+  atlas font menu ada. Patch 0005 (13 berkas); 0001–0005 terpasang bersih dan
+  menghasilkan pohon yang identik.
+
+## Uji ke-14 (build ke-14): jalan lagi, thread game kini penghambatnya
+
+Log `testing_logs/run14/` (boot.log 140 dtk, profil 30 dtk), 3 capture.
+
+- Game jalan; strap dilewati di 8,6 dtk, splash memudar ke hitam 8,6–9,1 dtk:
+  "kedipan hitam" yang tersisa adalah pudaran ke hitam itu, sebelum layar game.
+- **Pertarungan**: 60 frame per ~1,98 dtk (30 fps) dengan thread render sibuk
+  ~45% (render 50% di panel, tunggu render 0 ms); capture puncak 21–22 FPS,
+  frame terlama 50 ms, CPU game 79–81%. Jadi kini **thread game** penghambatnya
+  (~38 ms kerja per frame di adegan terberat), ditambah kuantisasi retrace:
+  frame 20–33 ms tampil 30 fps, di atas 33 ms 20 fps. Menurunkan kualitas
+  render tidak menaikkan FPS lagi.
+- Profil thread game: tidur 21%, layanan safe point/VI/alarm/audio ~15%
+  (sebagian besar di loop idle), sisanya kode game yang tersebar rata.
+
+## Build ke-15 (belum diuji)
+
+- **Sinkron frame "Cepat"** (tab GRAPHIC, bawaan Cepat): VI bertanya ke game
+  sebelum tiap retrace (`WiinxViHoldRetrace`, patch 0005); `basara2_gxbreakpt`
+  menahannya selama frame belum selesai (token draw sync belum datang atau
+  breakpoint belum tercapai), paling lama 40 ms, dan hanya bila game sedang
+  membuat frame (token terakhir < 150 ms). Retrace yang ditahan dikirim begitu
+  frame selesai dan retrace berikutnya dihitung darinya: frame 38 ms jadi ~26
+  fps (bukan 20), frame 20–25 ms jadi 40–50 fps (bukan 30). Pilihan "Wii
+  (vsync)" mengembalikan perilaku lama.
+- **Preset grafis**: Very Low / Low / Medium / High / Ultra (resolusi kedua
+  mode, AA, penajaman, filter, anisotropi, LOD, cek tekstur, frameskip);
+  setelan yang tidak cocok tampil "Custom".
+- **Splash**: memudar 0,5 dtk *di atas* frame game (pass blending,
+  `blend_picture`; overlay punya field `alpha`), bukan ke hitam; **progress
+  bar** loading di bawahnya (waktu sejak boot dibanding durasi boot sebelumnya
+  di `splash_time.txt`, maks 97% sampai layar strap). Selama game belum
+  mempresent, thread render mempresent splash sendiri 30 kali per detik
+  (`WiinxPortMenuIdlePresent`) supaya bar bergerak. Slot overlay 6.
+- Tidak ditambahkan: "draw distance". Renderer menganggur separuh waktu, jadi
+  memotong objek di renderer tidak menaikkan FPS; jarak gambar milik game
+  sendiri belum ditemukan.
+- NRO: SHA-256 `6229597affc3…`, simbol di `output/builds/6229597affc3/`.
+  Semua hook baru terhubung di ELF. Patch 0005 (13 berkas); 0001–0005
+  terpasang bersih dan menghasilkan pohon yang identik.
+
+## Uji ke-15 (build ke-15, preset Very Low): logika lebih cepat, tampilan separuhnya
+
+Log `testing_logs/run15/`, 5 capture.
+
+- **FPS logika game** (frame per 60 salinan display): pertarungan 25–48 fps
+  (run 14: 20–30), adegan ringan 60; video intro ~50. Sinkron frame "Cepat"
+  bekerja (retrace ditahan sampai frame selesai).
+- Tetapi preset Very Low memakai frameskip "Selalu": separuh frame tidak
+  ditampilkan, jadi panel menunjukkan 12–24 FPS, padahal render hanya 6–41%
+  sibuk. Frameskip tidak berguna selama thread game yang lambat.
+- Thread game tak lagi menganggur, tetapi selama retrace ditahan setiap safe
+  point mengambil jalur penuh VI (salin konteks, kunci VI yang berebut):
+  `VI_HLE_ProcessRetracesDeferred` 5,8%, `svcArbitrateLock` 3,5%, `memmove`
+  3,3%, `IncrementSchedulerDisableCount` 2% dan lain-lain, ~20%.
+- Video (cutscene/intro): CPU game 100%, render 6%: dekoder video game
+  (kode terjemahan) di thread game.
+
+## Build ke-16 (belum diuji)
+
+- Early-out VI untuk retrace yang sedang ditahan (tanpa salin konteks dan
+  kunci).
+- Preset Very Low: frameskip Auto (bukan Selalu).
+- Panel statistik: "FPS x (game y)" = frame tampil dan frame logika game.
+- NRO: SHA-256 `8394bc1238e7…`, simbol di `output/builds/8394bc1238e7/`;
+  patch 0005 (13 berkas) terverifikasi.
+
+## Uji ke-16 (build ke-16): makin tidak stabil
+
+Log `testing_logs/run16/`, 7 capture.
+
+- Setelan pemain masih frameskip 2 ("Selalu", dari preset Very Low lama): yang
+  tampil separuh frame game (17 dari 36, 23 dari 46 pada video).
+- Frame terlama 100–110 ms. `WiinxViHoldRetrace` 2% dan
+  `Basara2FramePacingFast` 1,2% swa-waktu: hook penahan retrace dipanggil
+  jutaan kali dari loop idle dan dari `VIGetRetraceCount` yang dipoll game.
+  Retrace ditahan justru saat game *menunggu* retrace itu (frame berikutnya
+  belum selesai karena breakpoint frame sebelumnya terlambat), sehingga
+  keduanya saling menunggu sampai batas 40 ms.
+
+## Build ke-17 (belum diuji)
+
+- Retrace hanya boleh ditahan dari safe point (game sedang menghitung);
+  loop idle, getter VI dan rescue selalu mengirimnya, dan retrace yang ditahan
+  lalu dikirim jalur mana pun dihitung ulang dari saat itu.
+- Frameskip "Selalu" dihapus (nilai 2 tersimpan menjadi Auto).
+- NRO: SHA-256 `ce3a94b81b5c…`, simbol di `output/builds/ce3a94b81b5c/`;
+  patch 0005 terverifikasi.
+
+## Uji ke-17 (build ke-17): membaik; profil ternyata bias
+
+Log `testing_logs/run17/`. Video 47–48 fps (CPU game 100%), menu 60 fps;
+pertarungan ramai masih lambat (OC maksimum: cukup mulus).
+
+- **Bias sampler PC**: watchdog meminta safe point lalu langsung mengambil
+  sampel PC thread game, jadi sampel di tick genap jatuh di safe point itu
+  sendiri. Profil penuh: layanan OS/VI 26%; hanya tick ganjil
+  (`pcprof.py --odd`): **4,5%**. Profil yang benar: kode game terjemahan 61%,
+  helper float/paired-single 12% (`PpcFmaddsInline` 3,9%, 244 byte di luar
+  baris), jalur lambat memori 6%, runtime lain 6%, tulis FIFO GX 4%.
+  Fungsi terpanas: skinning `func_801657C4`/`8016574C`/`80165844` (~9,5%,
+  psq terkuantisasi GQR6), `func_8002A0A8`, dan `func_803F8A9C` (jalur video:
+  123 `lfs`, 56 `fmadds`).
+- Rencana optimasi translator/runtime: PLAN.md Fase 5b.
+
+## Build ke-18 (belum diuji)
+
+- 5b.0: sampel PC diambil sebelum meminta safe point.
+- 5b.1: float tunggal cepat di Switch (`MKW_FAST_SINGLE_FLOAT`): `fmadds`
+  dkk. dan `fmuls` tanpa pembulatan 25-bit/koreksi tie (selisih ≤ 1 ulp);
+  semua shard dikompilasi ulang.
+- 5b.2: tulis FIFO GX lewat buffer 512 byte.
+- 5b.3: log `[mem] slow path` tiap 10 dtk (wilayah alamat yang lewat jalur
+  lambat).
+- NRO: SHA-256 `067c13bf420c…`, simbol di `output/builds/067c13bf420c/`.
+  `PpcFmaddsInline` kini 56 byte (sebelumnya 244). Patch 0005 (15 berkas)
+  terverifikasi.
+
+## Uji ke-18 (build ke-18): masih slowmo, audio kresek
+
+Log `testing_logs/run18/`. Pertarungan masih slowmo; video FPS tinggi tetapi
+slowmo dengan suara kresek, begitu juga gameplay.
+
+- **Audio**: dicampur game sendiri (AX, reverb AXFX, dekode ADX) di thread
+  game; `Audio_HLE_Tick` membuang waktu yang tidak terkejar (catch-up mati),
+  jadi saat thread game kewalahan blok audio hilang (kresek) dan video, yang
+  mengikuti jam audio, melambat. Akar masalah: kecepatan thread game.
+- **Log `[mem] slow path`**: 5–9 juta akses per detik ke RAM biasa (MEM1
+  0x80/0x81, MEM2 0x90) lewat `ReadResolvedFallback`/`WriteResolvedFallback`.
+  Profil (sampler tak bias): kedua fallback 15,5% thread game (termasuk biaya
+  penghitung diagnosisnya), helper float 7,6% (turun dari 12%), kode game 53%.
+  Penyebab: di Switch `ResolveRangeHost` selalu null (tanpa tampilan flat),
+  sehingga setiap akses "resolved" memanggil fallback out-of-line; `psq` load/
+  store juga selalu lewat `Memory::Read64/Write64`.
+
+## Build ke-19 (belum diuji)
+
+- 5b.3: `ResolveRangeHost` di Switch memakai bias tabel halaman 1 MiB
+  (readable tanpa EFB tertunda, writable tanpa kode, MMIO tanpa bias): rentang
+  dalam satu halaman menjadi penunjuk host langsung. `ReadResolved*`/
+  `WriteResolved*` mencoba jalur cepat inline sebelum fallback.
+- `psq` load/store float memakai penunjuk host dari tabel halaman dan dipaksa
+  inline.
+- Semua shard dikompilasi ulang.
+- NRO: SHA-256 `43a75dd62bab…`, simbol di `output/builds/43a75dd62bab/`.
+  Ukurannya naik dari 112 MB ke 153 MB karena jalur cepat ter-inline di puluhan
+  ribu situs akses memori; kode yang lebih besar bisa membebani cache instruksi,
+  jadi dampak bersihnya harus diukur di Switch. Patch 0005 (17 berkas)
+  terverifikasi.
+
+## Risiko yang sudah terlihat
+
+| Risiko | Catatan |
+|---|---|
+| SDK 2006–2007 lebih tua dari semua game referensi nx-mod | 121 native tidak cocok signature. Yang paling berisiko: `NAND*` (save), `GXBegin/EndDisplayList`, `GXSetScissor`, `OSSleepTicks`, `EXIInit`, `DVDInit`. Semuanya jatuh ke kode terjemahan, yang biasanya benar tapi bergantung pada emulasi register hardware runtime |
+| CRI Sofdec (video MPEG) dan ADX berjalan sebagai kode terjemahan | Berat di CPU. Kalau terlalu lambat, kandidat pertama untuk native/HLE |
+| Kinerja | MKW lewat toolkit yang sama baru sekitar 1/5 kecepatan. Basara banyak musuh di layar |
+
+## Cara mengulang build
+
+```sh
+tools/build-basara.sh output/disc --stage output/sdmc
+```

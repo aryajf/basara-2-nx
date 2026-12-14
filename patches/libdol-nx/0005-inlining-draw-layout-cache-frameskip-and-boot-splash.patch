@@ -1,0 +1,2133 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 9bc3159..0568b5e 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -23,6 +23,16 @@ function(wiinx_section target)
+         $<BUILD_INTERFACE:${WIINX_ROOT}/include>
+         $<INSTALL_INTERFACE:include>)
+     target_compile_features(${target} PUBLIC cxx_std_20)
++    # These sections are defined before the runtime's directory-wide
++    # -fvisibility=hidden (cmake/runtime/Runtime.cmake), and the Switch build
++    # compiles them -fPIC: GCC then takes every function with external linkage
++    # as one a shared library could replace, and inlines none of them. The
++    # renderer's command processor called Be16, AttrType, AttrSize and ReadComp
++    # out of line - a sixth of the render thread (testing run 11). Nothing here
++    # is ever interposed: say so.
++    if (CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
++        target_compile_options(${target} PRIVATE -fno-semantic-interposition)
++    endif ()
+ endfunction()
+ 
+ # ---------------------------------------------------------------------------
+diff --git a/include/wiinx/format/gx/command.hpp b/include/wiinx/format/gx/command.hpp
+index 438c68d..46b1908 100644
+--- a/include/wiinx/format/gx/command.hpp
++++ b/include/wiinx/format/gx/command.hpp
+@@ -36,6 +36,9 @@ struct Draw {
+     std::uint8_t table = 0;      // the vertex attribute table (GX_VTXFMT0..7)
+     std::uint16_t count = 0;
+     VertexFormat format;         // every present attribute direct
++    // the format read for converting, kept by the command processor per
++    // table (null: read `format` again)
++    const ConversionPlan* plan = nullptr;
+     const std::uint8_t* records = nullptr;
+     std::size_t bytes = 0;
+ };
+@@ -67,6 +70,14 @@ class CommandProcessor {
+     // from array 12..15), for counting what splits batches
+     std::uint32_t ChangeCause() const { return mChangeCause; }
+ 
++    // (diagnosis) indexed attributes looked up one vertex at a time since the
++    // last call - their array's window was not all in memory - and reset
++    std::uint64_t TakeSlowLookups() {
++        const std::uint64_t n = mSlowLookups;
++        mSlowLookups = 0;
++        return n;
++    }
++
+   private:
+     void BeforeChange(std::uint32_t cause) {
+         mChangeCause = cause;
+@@ -84,11 +95,35 @@ class CommandProcessor {
+     std::array<std::uint32_t, 8> mVatA{}, mVatB{}, mVatC{};
+     std::array<std::uint32_t, 16> mArrayBase{}, mArrayStride{};
+     std::vector<std::uint8_t> mExpanded;
++    // the last window of guest memory each array was read through: a battle
++    // frame makes thousands of draws from the same few arrays, and looking
++    // the memory up again for each (Contains, then GetPointer) was a few
++    // percent of the render thread
++    std::array<const std::uint8_t*, 16> mWindow{};
++    std::array<std::uint32_t, 16> mWindowAddress{}, mWindowLength{};
++    std::uint64_t mSlowLookups = 0;
+     std::vector<std::uint32_t> mXfWords;
+     int mDepth = 0;
+     // DirectFormat per table, until the descriptor or a table changes
+     mutable std::array<VertexFormat, 8> mFormats{};
+     mutable std::uint8_t mFormatValid = 0;
++    // and what a draw from the table needs of it, until the same changes:
++    // the attributes in record order with their sizes, and the conversion
++    // plan. Worked out again for each draw, this was most of RunDraw.
++    struct LayoutAttr {
++        std::uint8_t attr, type;
++        std::uint16_t size, offset;  // the direct size; the offset in a stream record
++    };
++    struct Layout {
++        std::array<LayoutAttr, VaCount> attrs{};
++        std::uint8_t count = 0;
++        bool valid = false, indexed = false;
++        std::size_t streamSize = 0, directSize = 0;
++        ConversionPlan plan;
++    };
++    mutable std::array<Layout, 8> mLayouts{};
++    mutable std::uint8_t mLayoutValid = 0;
++    const Layout& LayoutOf(std::uint8_t table) const;
+ 
+     void LoadCP(std::uint8_t reg, std::uint32_t value);
+     std::uint8_t AttrType(std::uint8_t attr) const;  // GX_NONE / DIRECT / INDEX8 / INDEX16
+diff --git a/include/wiinx/format/gx/vertex_stream.hpp b/include/wiinx/format/gx/vertex_stream.hpp
+index deba42a..646cc63 100644
+--- a/include/wiinx/format/gx/vertex_stream.hpp
++++ b/include/wiinx/format/gx/vertex_stream.hpp
+@@ -74,4 +74,25 @@ std::size_t PackedAttrSize(std::uint8_t attr, const AttrFormat& format);
+ std::size_t ConvertVertices(const VertexFormat& format, const std::uint8_t* src, std::size_t size, std::size_t count,
+                             float* out);
+ 
++// A format read once for converting (PrepareConversion): the present
++// attributes in record order, each with its offset, reader and target. A
++// battle frame makes thousands of draws of a few vertices each from the same
++// few tables, and working this out again for each draw was a fifth of the
++// conversion (testing run 11); the command processor keeps one per table.
++struct ConversionStep {
++    std::uint8_t kind = 0, type = 0, comp = 0, keep = 0, target = 0;
++    std::uint16_t offset = 0;
++    float scale = 1.0f;
++};
++struct ConversionPlan {
++    std::array<ConversionStep, VaCount> steps{};
++    std::uint8_t count = 0;
++    std::uint16_t stride = 0;  // the record's bytes; 0 when the format is invalid
++    bool white0 = false, white1 = false;  // colours the records do not carry: opaque white
++};
++ConversionPlan PrepareConversion(const VertexFormat& format);
++// ConvertVertices with the format already read: the same result.
++std::size_t ConvertVertices(const ConversionPlan& plan, const std::uint8_t* src, std::size_t size, std::size_t count,
++                            float* out);
++
+ }  // namespace wiinx::gx
+diff --git a/src/app/main.cpp b/src/app/main.cpp
+index 0ee4922..198017b 100644
+--- a/src/app/main.cpp
++++ b/src/app/main.cpp
+@@ -882,6 +882,13 @@ void WriteCrashArtifacts(std::string_view reason, std::string_view extraDetails,
+ 
+ } // namespace RuntimeCrash
+ 
++#if defined(__SWITCH__)
++// (a game native, weak) the boot splash picture; (below) its framebuffer
++// handed back when the renderer takes the screen
++extern "C" const uint32_t* WiinxBootSplash(uint32_t* width, uint32_t* height) __attribute__((weak));
++void MemorySlowPathReport(char* out, size_t size);  // (cpu/memory.cpp) Phase 5b.3
++void SwitchBootSplashRelease() noexcept;
++#endif
+ 
+ namespace {
+ 
+@@ -912,6 +919,42 @@ std::string SwitchMemorySummary() noexcept {
+ 
+ std::atomic<bool> g_switchConsoleActive{false};
+ 
++// A game's own splash picture in place of the console text (WiinxBootSplash,
++// a game native: RGBA8 rows, top first, or null for the text). Drawn once with
++// libnx's framebuffer, it stays on the screen until deko3d takes the window
++// (SwitchBootSplashRelease, from gx_native's initialize), so boot shows one
++// picture rather than the text and then black while the game loads.
++Framebuffer g_bootSplash;
++std::atomic<bool> g_bootSplashShown{false};   // the framebuffer is up
++std::atomic<bool> g_bootSplashActive{false};  // instead of the console: stdout as SwitchConsoleBegin left it
++
++bool SwitchBootSplashShow() noexcept {
++    uint32_t width = 0, height = 0;
++    const uint32_t* pixels = WiinxBootSplash ? WiinxBootSplash(&width, &height) : nullptr;
++    if (pixels == nullptr || width == 0 || height == 0) {
++        return false;
++    }
++    if (R_FAILED(framebufferCreate(&g_bootSplash, nwindowGetDefault(), width, height, PIXEL_FORMAT_RGBA_8888, 2))) {
++        return false;
++    }
++    if (R_FAILED(framebufferMakeLinear(&g_bootSplash))) {
++        framebufferClose(&g_bootSplash);
++        return false;
++    }
++    u32 stride = 0;
++    auto* out = static_cast<uint8_t*>(framebufferBegin(&g_bootSplash, &stride));
++    if (out == nullptr) {
++        framebufferClose(&g_bootSplash);
++        return false;
++    }
++    for (uint32_t row = 0; row < height; ++row) {
++        std::memcpy(out + static_cast<size_t>(row) * stride, pixels + static_cast<size_t>(row) * width, width * 4u);
++    }
++    framebufferEnd(&g_bootSplash);
++    g_bootSplashShown.store(true, std::memory_order_release);
++    return true;
++}
++
+ // libnx's console owns the default framebuffer, which Aurora needs for its
+ // Vulkan surface, so this is strictly a pre-Aurora affordance: it gives the
+ // player visible progress during the several seconds of boot instead of a
+@@ -929,6 +972,12 @@ constexpr const char* kBootFooter = "GITHUB | NX-MOD | WII-NX";
+ std::streambuf* g_savedCoutBuffer = nullptr;
+ 
+ void SwitchConsoleBegin() noexcept {
++    if (SwitchBootSplashShow()) {
++        // (std::cout to the log as below; no status line over the picture)
++        g_savedCoutBuffer = std::cout.rdbuf(std::cerr.rdbuf());
++        g_bootSplashActive.store(true, std::memory_order_release);
++        return;
++    }
+     consoleInit(nullptr);
+     // stdout now drives the screen, but generated code (the data-section
+     // loader) and parts of the runtime print through std::cout. Point that
+@@ -1022,11 +1071,20 @@ void SwitchConsoleStatus(const char* status) noexcept {
+ }
+ 
+ void SwitchConsoleEnd() noexcept {
+-    if (!g_switchConsoleActive.exchange(false, std::memory_order_acq_rel)) {
++    const bool console = g_switchConsoleActive.exchange(false, std::memory_order_acq_rel);
++    const bool splash = g_bootSplashActive.exchange(false, std::memory_order_acq_rel);
++    if (!console && !splash) {
+         return;
+     }
+-    consoleUpdate(nullptr);
+-    consoleExit(nullptr);
++    if (console) {
++        consoleUpdate(nullptr);
++        consoleExit(nullptr);
++    }
++#if !defined(WIINX_NATIVE_GX)
++    // (Aurora's swapchain takes the window next; with libdol's own renderer
++    // the picture stays until deko3d does)
++    SwitchBootSplashRelease();
++#endif
+     if (g_savedCoutBuffer != nullptr) {
+         std::cout.rdbuf(g_savedCoutBuffer);
+         g_savedCoutBuffer = nullptr;
+@@ -1041,6 +1099,7 @@ void SwitchConsoleEnd() noexcept {
+ }
+ 
+ const std::chrono::steady_clock::time_point g_switchBootStart = std::chrono::steady_clock::now();
++const uint64_t g_switchBootTick = armGetSystemTick();  // (the same moment, as the system counter)
+ 
+ // Network log. boot.log cannot survive a whole-OS hang: the SD card's
+ // filesystem belongs to an OS service, and a hard reboot drops whatever it had
+@@ -1583,6 +1642,14 @@ void AbortSignalHandler(int signum) {
+ 
+ } // namespace
+ 
++#if defined(__SWITCH__)
++void SwitchBootSplashRelease() noexcept {
++    if (g_bootSplashShown.exchange(false, std::memory_order_acq_rel)) {
++        framebufferClose(&g_bootSplash);
++    }
++}
++#endif
++
+ // Retained as the thin public wrapper over WriteFatalLogImpl (declared in
+ // system_bridge.h); it has no in-tree callers because every fatal path now goes
+ // through RuntimeCrash::WriteCrashArtifacts.
+@@ -1718,10 +1785,30 @@ void SwitchTraceRing(const char* text) noexcept {
+     }
+     const uint64_t slot = g_traceRingWrite.fetch_add(1, std::memory_order_relaxed);
+     char* entry = g_traceRing[slot % kTraceRingSlots];
+-    const long long ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+-                             std::chrono::steady_clock::now() - g_switchBootStart)
+-                             .count();
+-    std::snprintf(entry, kTraceRingText, "%7lldms %s", ms, text);
++    // "%7lldms %s", by hand and from the system counter: guest threads sleep
++    // and wake thousands of times a second, each one a line here, and snprintf
++    // with clock_gettime for each was a visible share of a battle's game
++    // thread (testing run 12)
++    uint64_t ms = armTicksToNs(armGetSystemTick() - g_switchBootTick) / 1000000ull;
++    char digits[20];
++    int count = 0;
++    do {
++        digits[count++] = static_cast<char>('0' + ms % 10);
++        ms /= 10;
++    } while (ms != 0 && count < 20);
++    size_t at = 0;
++    for (int pad = count; pad < 7; ++pad) {
++        entry[at++] = ' ';
++    }
++    while (count > 0) {
++        entry[at++] = digits[--count];
++    }
++    entry[at++] = 'm';
++    entry[at++] = 's';
++    entry[at++] = ' ';
++    const size_t length = strnlen(text, kTraceRingText - at - 1);
++    std::memcpy(entry + at, text, length);
++    entry[at + length] = '\0';
+ }
+ 
+ // Sends the ring oldest-first over UDP only (the console may be wedged; a file
+@@ -2063,11 +2150,6 @@ void SwitchWatchdogMain(void*) {
+             if (g_switchWatchStop.load(std::memory_order_acquire)) {
+                 return;
+             }
+-            // A safe point every 2 ms: translated loops then let interrupts
+-            // and the scheduler in (platform/os/os_safepoint.cpp).
+-            if ((tick & 1) == 0) {
+-                g_guestSafePointRequest.store(1, std::memory_order_relaxed);
+-            }
+             // Plain globals on Switch (see mkw_thread_local.h), so the watchdog
+             // can read the main thread's values directly.
+             ProfileSample(*const_cast<const volatile uint32_t*>(&RecompMod::g_currentTranslatedExecutionAddress),
+@@ -2079,12 +2161,29 @@ void SwitchWatchdogMain(void*) {
+                 PcSample();
+                 PcSampleGx();
+             }
++            // A safe point every 2 ms: translated loops then let interrupts
++            // and the scheduler in (platform/os/os_safepoint.cpp). Asked after
++            // the samples above: asked before, every other sample caught the
++            // game thread inside the safe point it had just been sent into,
++            // and the profile showed a quarter of it in services that cost
++            // under a twentieth (testing run 17).
++            if ((tick & 1) == 0) {
++                g_guestSafePointRequest.store(1, std::memory_order_relaxed);
++            }
+         }
+         {
+             const uint64_t nowMs = armTicksToNs(armGetSystemTick()) / 1000000ull;
+             if (pcSamplerLive && !g_pcSamplerBroken) {
+                 PcSampleFlush(nowMs);
+             }
++            // (Phase 5b.3) every 10 s: the regions the game reaches through
++            // the memory slow path
++            static int slowReport = 0;
++            if (++slowReport % 10 == 0) {
++                char text[200] = "[mem] slow path, last 10 s: ";
++                MemorySlowPathReport(text + 28, sizeof(text) - 28);
++                SwitchBootLogExternal(text);
++            }
+             // (off unless profiling: each sample pauses the game thread, a
+             // thousand times a second - kPcSampler)
+             const bool wasLive = pcSamplerLive;
+diff --git a/src/cpu/include/isa/ppc_isa_float.h b/src/cpu/include/isa/ppc_isa_float.h
+index 592098a..db60fd7 100644
+--- a/src/cpu/include/isa/ppc_isa_float.h
++++ b/src/cpu/include/isa/ppc_isa_float.h
+@@ -437,9 +437,23 @@ inline float PpcAccuratePsMaddLaneNoNiInline(float a, float c, float b)
+     return std::fma(a, c, signedB);
+ }
+ 
++// (Phase 5b.1, Sengoku Basara 2 Heroes) On the Switch the single-precision
++// fused ops skip Gekko's rounding of C to 25 bits and the tie correction
++// below: at most an ulp apart, and the helpers shrink from ~60 instructions,
++// called out of line, to a handful inlined - fmadds alone was 4% of the game
++// thread in a battle (testing run 17). MKW_ACCURATE_SINGLE_FLOAT keeps them exact.
++#if defined(__SWITCH__) && !defined(MKW_ACCURATE_SINGLE_FLOAT)
++#define MKW_FAST_SINGLE_FLOAT 1
++#else
++#define MKW_FAST_SINGLE_FLOAT 0
++#endif
++
+ template <bool Subtract>
+ inline double PpcAccurateSingleMaddIntermediateInline(double a, double c, double b)
+ {
++#if MKW_FAST_SINGLE_FLOAT
++    return std::fma(a, c, Subtract ? -b : b);
++#endif
+     // Gekko single-precision fused operations keep the full precision of A
+     // and B, round C to a 25-bit significand, and round only the final result
+     // to float32.  A double FMA is almost sufficient, but an exact result just
+@@ -470,12 +484,12 @@ inline double PpcAccurateSingleMaddIntermediateInline(double a, double c, double
+ inline double PpcFmulsInline(double a, double c)
+ {
+     return static_cast<double>(
+-        PpcForceSingleValueInline(a * PpcForce25BitInline(c)));
++        PpcForceSingleValueInline(a * (MKW_FAST_SINGLE_FLOAT ? c : PpcForce25BitInline(c))));
+ }
+ 
+ inline double PpcFmulsNoNiInline(double a, double c)
+ {
+-    return static_cast<double>(static_cast<float>(a * PpcForce25BitInline(c)));
++    return static_cast<double>(static_cast<float>(a * (MKW_FAST_SINGLE_FLOAT ? c : PpcForce25BitInline(c))));
+ }
+ 
+ inline double PpcFmaddInline(double a, double c, double b)
+diff --git a/src/cpu/include/isa/ppc_isa_quantized.h b/src/cpu/include/isa/ppc_isa_quantized.h
+index 9d78fdb..40bf7e3 100644
+--- a/src/cpu/include/isa/ppc_isa_quantized.h
++++ b/src/cpu/include/isa/ppc_isa_quantized.h
+@@ -276,8 +276,15 @@ inline void PpcWritePairPsqInline(uint32_t addr, T first, T second)
+ // reading stale bytes, and unmapped pages commit on demand, same as MemoryInline::Flat* loads.
+ MKW_PPC_FORCE_INLINE const uint8_t* PpcTryGetPsqReadableHostInline(uint32_t addr)
+ {
+-    if (GuestFlat::RequiresCheckedAccess()) [[unlikely]]
+-        return nullptr;
++    if (GuestFlat::RequiresCheckedAccess()) {
++        // (a Switch: no flat view) the page table's readable bias, as every
++        // checked load's fast path - null here sent every paired load in a game
++        // through Memory::Read64 out of line (Phase 5b, testing run 18)
++        if (addr > UINT32_MAX - 7u) [[unlikely]]
++            return nullptr;
++        const uintptr_t bias = MemoryInline::g_fullReadablePageBias[addr >> MemoryInline::kPageShift];
++        return bias != 0 ? reinterpret_cast<const uint8_t*>((bias - 1u) + addr) : nullptr;
++    }
+     return MKW_FLAT_GUEST_BASE + addr;
+ }
+ 
+@@ -288,8 +295,12 @@ MKW_PPC_FORCE_INLINE const uint8_t* PpcTryGetPsqReadableHostInline(uint32_t addr
+ // executable, and unmapped pages still trap.
+ MKW_PPC_FORCE_INLINE uint8_t* PpcTryGetPsqWritableHostInline(uint32_t addr)
+ {
+-    if (GuestFlat::RequiresCheckedAccess()) [[unlikely]]
+-        return nullptr;
++    if (GuestFlat::RequiresCheckedAccess()) {
++        // (a Switch) the writable bias with its executable-page proof; MMIO is
++        // never mapped there, so the gather pipe still takes the slow path
++        uint8_t* host = nullptr;
++        return MemoryInline::TryGetWritablePointerFast(addr, sizeof(uint64_t), host) ? host : nullptr;
++    }
+     if (addr > UINT32_MAX - 7u) [[unlikely]]
+         return nullptr;
+     if (MemoryInline::FlatWriteNeedsPolicy(addr) ||
+@@ -298,7 +309,7 @@ MKW_PPC_FORCE_INLINE uint8_t* PpcTryGetPsqWritableHostInline(uint32_t addr)
+     return MKW_FLAT_GUEST_BASE + addr;
+ }
+ 
+-inline double PpcLoadPairPsqFloatFastInline(uint32_t addr)
++MKW_PPC_FORCE_INLINE double PpcLoadPairPsqFloatFastInline(uint32_t addr)
+ {
+     const uint8_t* host = PpcTryGetPsqReadableHostInline(addr);
+     if (host != nullptr) [[likely]]
+@@ -314,7 +325,7 @@ inline double PpcLoadPairPsqFloatFastInline(uint32_t addr)
+         PpcLoadPairPsqFloatBitsPackedInline(Memory::Read64(addr)));
+ }
+ 
+-inline double PpcLoadSinglePsqFloatFastInline(uint32_t addr)
++MKW_PPC_FORCE_INLINE double PpcLoadSinglePsqFloatFastInline(uint32_t addr)
+ {
+     const uint32_t raw = PpcReadUnpairedPsqInline<uint32_t>(addr);
+     return PpcMakePairedResultInline(
+@@ -358,7 +369,7 @@ inline double PpcLoadSinglePsqQuantizedFastInline(uint32_t addr, uint32_t scale)
+         1.0f).d;
+ }
+ 
+-inline void PpcStorePairPsqFloatFastInline(uint32_t addr, double value)
++MKW_PPC_FORCE_INLINE void PpcStorePairPsqFloatFastInline(uint32_t addr, double value)
+ {
+     uint8_t* host = PpcTryGetPsqWritableHostInline(addr);
+     if (host != nullptr) [[likely]]
+@@ -725,7 +736,7 @@ inline double PpcLoadSinglePsqQuantizedStackInline(uint32_t addr, uint32_t scale
+         1.0f).d;
+ }
+ 
+-inline void PpcStorePairPsqFloatStackInline(uint32_t addr, double value)
++MKW_PPC_FORCE_INLINE void PpcStorePairPsqFloatStackInline(uint32_t addr, double value)
+ {
+     // MemoryInline::WriteStack64's exact proof (WriteStackScalarFast ->
+     // TryGetPointerFast), then the same Memory::Write64 fallback on a miss.
+diff --git a/src/cpu/include/memory_access.h b/src/cpu/include/memory_access.h
+index 9e1b486..f060d5d 100644
+--- a/src/cpu/include/memory_access.h
++++ b/src/cpu/include/memory_access.h
+@@ -264,11 +264,23 @@ MKW_MEMORY_FORCE_INLINE uint8_t* ResolveRangeHost(uint32_t base, int32_t minOffs
+     const uint32_t guestStart = base + static_cast<uint32_t>(minOffset);
+     if (length == 0 || length > kPageSize || guestStart > UINT32_MAX - (length - 1)) return nullptr;
+     if (GuestFlat::RequiresCheckedAccess()) {
+-        // A host page can cover multiple independently-special Wii pages.
+-        // Returning null keeps resolved accesses on the checked Memory::*
+-        // path, which materializes deferred reads and applies write policy.
+-        (void)needsWrite;
+-        return nullptr;
++        // (a Switch: no flat view) The page table's 1 MiB biases are the proof
++        // the checked path needs: a readable bias excludes pages with deferred
++        // (EFB) reads, a writable one pages holding code, and MMIO has neither.
++        // A range inside one such page is plain host memory, so its accesses
++        // are plain loads and stores - null here sent every one of them through
++        // a table lookup, the out-of-line fallback for most (Phase 5b, testing
++        // run 18: nine million a second). Anything else stays null: checked.
++        const uint32_t page = guestStart >> kPageShift;
++        if (((guestStart + (length - 1)) >> kPageShift) != page) return nullptr;
++        const uintptr_t readable = g_fullReadablePageBias[page];
++        const uintptr_t writable = g_fullWritablePageBias[page];
++        if (needsWrite) {
++            if (writable == 0 || (needsRead && readable != writable)) return nullptr;
++            return reinterpret_cast<uint8_t*>((writable - 1u) + guestStart);
++        }
++        if (readable == 0) return nullptr;
++        return reinterpret_cast<uint8_t*>((readable - 1u) + guestStart);
+     }
+     if (needsWrite &&
+         (FlatWriteNeedsPolicy(guestStart) || FlatWriteNeedsPolicy(guestStart + (length - 1))))
+@@ -512,6 +524,12 @@ MKW_MEMORY_FORCE_INLINE T ReadResolved(uint8_t* host, uint32_t rangeOffset, uint
+     if (ReadResolvedScalar(host, rangeOffset, value)) {
+         return value;
+     }
++    // (a Switch: ResolveRangeHost is always null there) the page table inline,
++    // as Memory::Read* would, before the out-of-line fallback - nine million
++    // calls a second in a battle (Phase 5b.3, testing run 18)
++    if (GuestFlat::RequiresCheckedAccess() && TryReadGuestScalar(address, value)) [[likely]] {
++        return value;
++    }
+     [[unlikely]] return slow(address);
+ }
+ 
+@@ -523,12 +541,14 @@ MKW_MEMORY_FORCE_INLINE uint32_t ReadResolved32(uint8_t* r, uint32_t o, uint32_t
+ MKW_MEMORY_FORCE_INLINE uint64_t ReadResolved64(uint8_t* r, uint32_t o, uint32_t a) { return ReadResolved<uint64_t>(r, o, a, ReadResolvedFallback<uint64_t>); }
+ MKW_MEMORY_FORCE_INLINE double ReadResolvedFloat32(uint8_t* r, uint32_t o, uint32_t a) {
+     uint32_t bits = 0;
+-    if (!ReadResolvedScalar(r, o, bits)) [[unlikely]] bits = ReadResolvedFallback<uint32_t>(a);
++    if (!ReadResolvedScalar(r, o, bits) && !(GuestFlat::RequiresCheckedAccess() && TryReadGuestScalar(a, bits)))
++        [[unlikely]] bits = ReadResolvedFallback<uint32_t>(a);
+     return ConvertPpcSingleBitsToDouble(bits);
+ }
+ MKW_MEMORY_FORCE_INLINE double ReadResolvedFloat64(uint8_t* r, uint32_t o, uint32_t a) {
+     uint64_t bits = 0;
+-    if (!ReadResolvedScalar(r, o, bits)) [[unlikely]] return ReadResolvedFallbackFloat64(a);
++    if (!ReadResolvedScalar(r, o, bits) && !(GuestFlat::RequiresCheckedAccess() && TryReadGuestScalar(a, bits)))
++        [[unlikely]] return ReadResolvedFallbackFloat64(a);
+     double value; std::memcpy(&value, &bits, sizeof(value)); return value;
+ }
+ 
+@@ -538,6 +558,9 @@ MKW_MEMORY_FORCE_INLINE void WriteResolved(uint8_t* host, uint32_t rangeOffset,
+     if (WriteResolvedScalar(host, rangeOffset, value)) {
+         return;
+     }
++    if (GuestFlat::RequiresCheckedAccess() && TryWriteGuestScalar(address, value)) [[likely]] {
++        return;
++    }
+     [[unlikely]] slow(address, value);
+ }
+ 
+@@ -549,11 +572,13 @@ MKW_MEMORY_FORCE_INLINE void WriteResolved64(uint8_t* r, uint32_t o, uint32_t a,
+ MKW_MEMORY_FORCE_INLINE void WriteResolvedFloat32(uint8_t* r, uint32_t o, uint32_t a, double v) {
+     const uint32_t bits = ConvertPpcDoubleToSingleBits(v);
+     if (WriteResolvedScalar(r, o, bits)) return;
++    if (GuestFlat::RequiresCheckedAccess() && TryWriteGuestScalar(a, bits)) return;
+     [[unlikely]] WriteResolvedFallbackFloat32(a, v);
+ }
+ MKW_MEMORY_FORCE_INLINE void WriteResolvedFloat64(uint8_t* r, uint32_t o, uint32_t a, double v) {
+     uint64_t bits; std::memcpy(&bits, &v, sizeof(bits));
+     if (WriteResolvedScalar(r, o, bits)) return;
++    if (GuestFlat::RequiresCheckedAccess() && TryWriteGuestScalar(a, bits)) return;
+     [[unlikely]] WriteResolvedFallbackFloat64(a, v);
+ }
+ 
+diff --git a/src/cpu/memory.cpp b/src/cpu/memory.cpp
+index 1068413..54cbbcf 100644
+--- a/src/cpu/memory.cpp
++++ b/src/cpu/memory.cpp
+@@ -35,8 +35,13 @@ uintptr_t MemoryInline::g_fullWritablePageBias[MemoryInline::kPageCount]{};
+ const MemoryInline::SparseWritablePageTable*
+     MemoryInline::g_sparseWritablePageTables[MemoryInline::kPageCount]{};
+ uint8_t MemoryInline::g_deferredReadCoveredPages[MemoryInline::kPageCount]{};
++// (diagnosis, Phase 5b.3) the fallbacks below by the address's top byte: which
++// regions the translated code reaches through the slow path, for the watchdog
++// to log (MemorySlowPathReport)
++std::atomic<uint32_t> g_slowReads[256], g_slowWrites[256];
+ template <typename T>
+ T MemoryInline::ReadResolvedFallback(uint32_t addr) {
++    g_slowReads[addr >> 24].fetch_add(1, std::memory_order_relaxed);
+     if constexpr (sizeof(T) == 1) return Memory::Read8(addr);
+     if constexpr (sizeof(T) == 2) return Memory::Read16(addr);
+     if constexpr (sizeof(T) == 4) return Memory::Read32(addr);
+@@ -50,6 +55,7 @@ float MemoryInline::ReadResolvedFallbackFloat32(uint32_t addr) { return Memory::
+ double MemoryInline::ReadResolvedFallbackFloat64(uint32_t addr) { return Memory::ReadFloat64(addr); }
+ template <typename T>
+ void MemoryInline::WriteResolvedFallback(uint32_t addr, T value) {
++    g_slowWrites[addr >> 24].fetch_add(1, std::memory_order_relaxed);
+     if constexpr (sizeof(T) == 1) Memory::Write8(addr, value);
+     else if constexpr (sizeof(T) == 2) Memory::Write16(addr, value);
+     else if constexpr (sizeof(T) == 4) Memory::Write32(addr, value);
+@@ -61,6 +67,33 @@ template void MemoryInline::WriteResolvedFallback<uint32_t>(uint32_t, uint32_t);
+ template void MemoryInline::WriteResolvedFallback<uint64_t>(uint32_t, uint64_t);
+ void MemoryInline::WriteResolvedFallbackFloat32(uint32_t addr, double val) { Memory::WriteFloat32(addr, val); }
+ void MemoryInline::WriteResolvedFallbackFloat64(uint32_t addr, double val) { Memory::WriteFloat64(addr, val); }
++// the busiest regions since the last call, as text: "0xCC:1234 0x80:56 ..."
++void MemorySlowPathReport(char* out, size_t size) {
++    uint32_t reads[256], writes[256];
++    for (int i = 0; i < 256; ++i) {
++        reads[i] = g_slowReads[i].exchange(0, std::memory_order_relaxed);
++        writes[i] = g_slowWrites[i].exchange(0, std::memory_order_relaxed);
++    }
++    size_t at = 0;
++    for (const auto* table : {reads, writes}) {
++        at += static_cast<size_t>(std::snprintf(out + at, size - at, table == reads ? "reads" : " writes"));
++        for (int n = 0; n < 5 && at < size; ++n) {
++            int best = 0;
++            for (int i = 1; i < 256; ++i) {
++                best = table[i] > table[best] ? i : best;
++            }
++            if (table[best] == 0) {
++                break;
++            }
++            at += static_cast<size_t>(std::snprintf(out + at, size - at, " 0x%02X:%u", best, table[best]));
++            const_cast<uint32_t*>(table)[best] = 0;
++        }
++        if (at >= size) {
++            break;
++        }
++    }
++}
++
+ namespace {
+ struct DeferredRead {
+     uint64_t token = 0;
+diff --git a/src/cpu/ppc_helpers.cpp b/src/cpu/ppc_helpers.cpp
+index 06e8488..66dd2de 100644
+--- a/src/cpu/ppc_helpers.cpp
++++ b/src/cpu/ppc_helpers.cpp
+@@ -42,6 +42,24 @@ std::bitset<2048> g_warnedSprWrite{};
+ std::array<uint32_t, 2048> g_sprShadow{};
+ uint32_t g_reservationAddr = 0;
+ bool g_hasReservation = false;
++#if defined(__SWITCH__) && defined(__aarch64__)
++// The system counter (CNTPCT_EL0, 19.2 MHz) read directly: the same clock
++// steady_clock reads on Horizon, through newlib's clock_gettime - and that
++// path, three times for each OSGetTime (hi, lo, hi), was 5-6% of the game
++// thread in a battle (testing run 11).
++inline uint64_t SystemCounter() {
++    uint64_t ticks;
++    asm volatile("mrs %0, cntpct_el0" : "=r"(ticks));
++    return ticks;
++}
++const uint64_t g_timeBaseStart = SystemCounter();
++
++uint64_t GetTimeBase() {
++    // 19.2 MHz: 625/12 ns a tick
++    const uint64_t nanoseconds = (SystemCounter() - g_timeBaseStart) * 625u / 12u;
++    return TimeBaseContract::NanosecondsToTicks(nanoseconds);
++}
++#else
+ const auto g_timeBaseStart = std::chrono::steady_clock::now();
+ 
+ uint64_t GetTimeBase() {
+@@ -50,6 +68,7 @@ uint64_t GetTimeBase() {
+         std::chrono::duration_cast<std::chrono::nanoseconds>(elapsed).count();
+     return TimeBaseContract::NanosecondsToTicks(static_cast<uint64_t>(nanoseconds));
+ }
++#endif
+ 
+ constexpr uint32_t kFpscrFx = 1u << 31;
+ constexpr uint32_t kFpscrFex = 1u << 30;
+diff --git a/src/format/gx/command.cpp b/src/format/gx/command.cpp
+index 07dd6bf..9ff1820 100644
+--- a/src/format/gx/command.cpp
++++ b/src/format/gx/command.cpp
+@@ -28,8 +28,21 @@ namespace {
+ // an attribute's few bytes (memcpy of a size known only at run time is a
+ // call into libc per attribute per vertex)
+ inline void CopySmall(std::uint8_t* out, const std::uint8_t* in, std::size_t size) {
+-    for (std::size_t i = 0; i < size; ++i) {
+-        out[i] = in[i];
++    // (the sizes attributes come in, each as a few whole loads and stores;
++    // byte by byte, a 12-byte position was twelve of each)
++    switch (size) {
++    case 1: out[0] = in[0]; return;
++    case 2: std::memcpy(out, in, 2); return;
++    case 3: std::memcpy(out, in, 2); out[2] = in[2]; return;
++    case 4: std::memcpy(out, in, 4); return;
++    case 6: std::memcpy(out, in, 4); std::memcpy(out + 4, in + 4, 2); return;
++    case 8: std::memcpy(out, in, 8); return;
++    case 12: std::memcpy(out, in, 8); std::memcpy(out + 8, in + 8, 4); return;
++    default:
++        for (std::size_t i = 0; i < size; ++i) {
++            out[i] = in[i];
++        }
++        return;
+     }
+ }
+ }  // namespace
+@@ -111,6 +124,7 @@ void CommandProcessor::LoadCP(std::uint8_t reg, std::uint32_t value) {
+     }
+     if (reg < 0xA0) {
+         mFormatValid = 0;  // the descriptor or a table: every cached format
++        mLayoutValid = 0;
+     }
+     if (reg == 0x50 || reg == 0x60) {
+         mVcdSet = true;
+@@ -144,48 +158,65 @@ void CommandProcessor::LoadIndexed(std::uint8_t cmd, std::uint32_t value) {
+     }
+ }
+ 
+-bool CommandProcessor::RunDraw(std::uint8_t cmd, const std::uint8_t* data, std::size_t size, std::size_t& pos) {
+-    if (size - pos < 2) {
+-        return false;
++// what a draw from `table` needs, worked out once until the descriptor or a
++// table changes (LoadCP clears mLayoutValid with mFormatValid)
++const CommandProcessor::Layout& CommandProcessor::LayoutOf(std::uint8_t table) const {
++    table &= 7;
++    Layout& layout = mLayouts[table];
++    if (mLayoutValid & (1u << table)) {
++        return layout;
+     }
+-    Draw draw;
+-    draw.primitive = cmd & 0xF8;
+-    draw.table = cmd & 7;
+-    draw.count = Be16(data + pos);
+-    draw.format = DirectFormat(draw.table);
+-    pos += 2;
+-
+-    // the draw's attributes in record order, worked out once: per vertex the
+-    // loops below touch only what is present (re-deriving this per attribute
+-    // per vertex was a third of a menu frame)
+-    struct Attr {
+-        std::uint8_t attr, type;
+-        std::uint16_t size, offset;  // the direct size; the offset in a stream record
+-        const std::uint8_t* base;    // an indexed array, resolved once for the draw
+-    };
+-    std::array<Attr, VaCount> attrs;
+-    unsigned attrCount = 0;
+-    std::size_t streamSize = 0, directSize = 0;
+-    bool indexed = false;
++    layout = Layout{};
++    const VertexFormat format = DirectFormat(table);
++    layout.valid = true;
+     for (std::uint8_t attr = 0; attr < VaCount; ++attr) {
+         const std::uint8_t type = AttrType(attr);
+         if (type == kNone) {
+             continue;
+         }
+-        const std::size_t attrSize = PackedAttrSize(attr, draw.format.format[attr]);
++        const std::size_t attrSize = PackedAttrSize(attr, format.format[attr]);
+         if (attrSize == 0) {
+-            return false;
++            layout.valid = false;
++            break;
+         }
+-        attrs[attrCount++] = {attr, type, static_cast<std::uint16_t>(attrSize), static_cast<std::uint16_t>(streamSize),
+-                              nullptr};
+-        directSize += attrSize;
++        layout.attrs[layout.count++] = {attr, type, static_cast<std::uint16_t>(attrSize),
++                                        static_cast<std::uint16_t>(layout.streamSize)};
++        layout.directSize += attrSize;
+         if (type == kDirect) {
+-            streamSize += attrSize;
++            layout.streamSize += attrSize;
+         } else {
+-            indexed = true;
+-            streamSize += type == kIndex8 ? 1 : 2;
++            layout.indexed = true;
++            layout.streamSize += type == kIndex8 ? 1 : 2;
+         }
+     }
++    if (layout.valid) {
++        layout.plan = PrepareConversion(format);
++    }
++    mLayoutValid |= static_cast<std::uint8_t>(1u << table);
++    return layout;
++}
++
++bool CommandProcessor::RunDraw(std::uint8_t cmd, const std::uint8_t* data, std::size_t size, std::size_t& pos) {
++    if (size - pos < 2) {
++        return false;
++    }
++    Draw draw;
++    draw.primitive = cmd & 0xF8;
++    draw.table = cmd & 7;
++    draw.count = Be16(data + pos);
++    // the draw's attributes in record order, worked out once per table: per
++    // vertex the loops below touch only what is present (re-deriving this per
++    // attribute per vertex was a third of a menu frame; per draw, most of a
++    // battle frame's RunDraw - testing run 11)
++    const Layout& layout = LayoutOf(draw.table);
++    draw.format = mFormats[draw.table];  // (read by LayoutOf)
++    draw.plan = &layout.plan;
++    pos += 2;
++    if (!layout.valid) {
++        return false;
++    }
++    const unsigned attrCount = layout.count;
++    const std::size_t streamSize = layout.streamSize, directSize = layout.directSize;
+     if (directSize == 0 && draw.count != 0) {
+         return false;
+     }
+@@ -196,17 +227,18 @@ bool CommandProcessor::RunDraw(std::uint8_t cmd, const std::uint8_t* data, std::
+     const std::uint8_t* in = data + pos;
+     pos += streamBytes;
+ 
+-    const auto indexAt = [&](const Attr& a, const std::uint8_t* record) -> std::uint32_t {
++    const auto indexAt = [&](const LayoutAttr& a, const std::uint8_t* record) -> std::uint32_t {
+         return a.type == kIndex8 ? record[a.offset] : Be16(record + a.offset);
+     };
+-    if (!indexed) {
++    if (!layout.indexed) {
+         draw.records = in;
+         draw.bytes = streamBytes;
+     } else {
+         // each array as one window up to the highest index the draw reads;
+         // one that is not all there falls back to a lookup per vertex
++        std::array<const std::uint8_t*, VaCount> bases{};
+         for (unsigned i = 0; i < attrCount && mMemory; ++i) {
+-            Attr& a = attrs[i];
++            const LayoutAttr& a = layout.attrs[i];
+             if (a.type == kDirect) {
+                 continue;
+             }
+@@ -216,21 +248,43 @@ bool CommandProcessor::RunDraw(std::uint8_t cmd, const std::uint8_t* data, std::
+                 highest = index > highest ? index : highest;
+             }
+             const std::uint32_t array = a.attr - VaPos;
+-            a.base = mMemory(mArrayBase[array], highest * mArrayStride[array] + a.size);
++            const std::uint32_t address = mArrayBase[array];
++            const std::uint32_t need = highest * mArrayStride[array] + a.size;
++            if (mWindow[array] && mWindowAddress[array] == address && need <= mWindowLength[array]) {
++                bases[i] = mWindow[array];
++                continue;
++            }
++            // (a generous window first, so the draws after this one fit in it)
++            constexpr std::uint32_t kWindow = 64 * 1024;
++            std::uint32_t length = need < kWindow ? kWindow : need;
++            const std::uint8_t* window = mMemory(address, length);
++            if (!window && length != need) {
++                length = need;
++                window = mMemory(address, length);
++            }
++            mWindow[array] = window;
++            mWindowAddress[array] = address;
++            mWindowLength[array] = window ? length : 0;
++            bases[i] = window;
++        }
++        // (grown only: resized down and up again, every other draw zero-filled
++        // what is then written over anyway)
++        const std::size_t need = directSize * draw.count;
++        if (mExpanded.size() < need) {
++            mExpanded.resize(need);
+         }
+-        mExpanded.resize(directSize * draw.count);
+         std::uint8_t* out = mExpanded.data();
+         for (std::uint16_t v = 0; v < draw.count; ++v) {
+             const std::uint8_t* record = in + v * streamSize;
+             for (unsigned i = 0; i < attrCount; ++i) {
+-                const Attr& a = attrs[i];
++                const LayoutAttr& a = layout.attrs[i];
+                 if (a.type == kDirect) {
+                     CopySmall(out, record + a.offset, a.size);
+                 } else {
+                     const std::uint32_t index = indexAt(a, record);
+                     const std::uint32_t array = a.attr - VaPos;
+-                    const std::uint8_t* src = a.base ? a.base + index * mArrayStride[array]
+-                                              : mMemory ? mMemory(mArrayBase[array] + index * mArrayStride[array], a.size)
++                    const std::uint8_t* src = bases[i] ? bases[i] + index * mArrayStride[array]
++                                              : mMemory ? (++mSlowLookups, mMemory(mArrayBase[array] + index * mArrayStride[array], a.size))
+                                                         : nullptr;
+                     if (src) {
+                         CopySmall(out, src, a.size);
+@@ -242,7 +296,7 @@ bool CommandProcessor::RunDraw(std::uint8_t cmd, const std::uint8_t* data, std::
+             }
+         }
+         draw.records = mExpanded.data();
+-        draw.bytes = mExpanded.size();
++        draw.bytes = need;
+     }
+     if (mDraw) {
+         mDraw(draw);
+diff --git a/src/format/gx/vertex_stream.cpp b/src/format/gx/vertex_stream.cpp
+index 6eaa9e8..1ab59ea 100644
+--- a/src/format/gx/vertex_stream.cpp
++++ b/src/format/gx/vertex_stream.cpp
+@@ -123,18 +123,61 @@ std::size_t PackedVertexSize(const VertexFormat& format) {
+ 
+ std::size_t PackedAttrSize(std::uint8_t attr, const AttrFormat& format) { return AttrSize(attr, format); }
+ 
+-std::size_t ConvertVertices(const VertexFormat& format, const std::uint8_t* src, std::size_t size, std::size_t count,
+-                            float* out) {
+-    // the format read once: per vertex only the present attributes are
+-    // walked, each with its offset, reader and target worked out here
+-    enum : std::uint8_t { kMtxIdx, kSkip, kColor, kComp };
+-    struct Step {
+-        std::uint8_t kind, type, comp, n, keep, target;
+-        std::uint16_t offset;
+-        float scale;
+-    };
+-    std::array<Step, VaCount> steps;
+-    unsigned stepCount = 0;
++namespace {
++
++enum : std::uint8_t { kMtxIdx, kSkip, kColor, kComp };
++
++// one component of type T, big-endian, scaled (f32 is not)
++template <CompType T>
++inline float ReadOne(const std::uint8_t* p, float scale) {
++    if constexpr (T == CompType::U8) {
++        return p[0] * scale;
++    } else if constexpr (T == CompType::S8) {
++        return static_cast<std::int8_t>(p[0]) * scale;
++    } else if constexpr (T == CompType::U16) {
++        return static_cast<std::uint16_t>(p[0] << 8 | p[1]) * scale;
++    } else if constexpr (T == CompType::S16) {
++        return static_cast<std::int16_t>(p[0] << 8 | p[1]) * scale;
++    } else {
++        std::uint32_t bits;
++        std::memcpy(&bits, p, sizeof(bits));
++        bits = __builtin_bswap32(bits);
++        float v;
++        std::memcpy(&v, &bits, sizeof(v));
++        return v;
++    }
++}
++
++// an attribute of every record, its type fixed: `keep` components of `size`
++// bytes each from `p` (the first record's), into `o` (the first vertex's)
++template <CompType T, unsigned Size>
++void ReadAll(const std::uint8_t* p, std::size_t stride, float* o, std::size_t n, unsigned keep, float scale) {
++    switch (keep) {
++    case 1:
++        for (std::size_t v = 0; v < n; ++v, p += stride, o += kVertexFloats) {
++            o[0] = ReadOne<T>(p, scale);
++        }
++        break;
++    case 2:
++        for (std::size_t v = 0; v < n; ++v, p += stride, o += kVertexFloats) {
++            o[0] = ReadOne<T>(p, scale);
++            o[1] = ReadOne<T>(p + Size, scale);
++        }
++        break;
++    default:
++        for (std::size_t v = 0; v < n; ++v, p += stride, o += kVertexFloats) {
++            o[0] = ReadOne<T>(p, scale);
++            o[1] = ReadOne<T>(p + Size, scale);
++            o[2] = ReadOne<T>(p + 2 * Size, scale);
++        }
++        break;
++    }
++}
++
++}  // namespace
++
++ConversionPlan PrepareConversion(const VertexFormat& format) {
++    ConversionPlan plan;
+     std::size_t stride = 0;
+     for (std::uint8_t attr = 0; attr < VaCount; ++attr) {
+         if (!format.present[attr]) {
+@@ -143,11 +186,15 @@ std::size_t ConvertVertices(const VertexFormat& format, const std::uint8_t* src,
+         const AttrFormat& f = format.format[attr];
+         const std::size_t bytes = AttrSize(attr, f);
+         if (bytes == 0) {
+-            return 0;
++            return ConversionPlan{};
+         }
+-        Step s{kSkip, f.type, 0, 0, 0, 0, static_cast<std::uint16_t>(stride), 1.0f};
++        ConversionStep s;
++        s.kind = kSkip;
++        s.type = f.type;
++        s.offset = static_cast<std::uint16_t>(stride);
+         if (attr == VaPnMtxIdx) {
+             s.kind = kMtxIdx;
++            s.target = 30;
+         } else if (attr <= 8) {
+             // per-vertex texture matrices: not used by the shader yet
+         } else if (attr == VaClr0 || attr == VaClr1) {
+@@ -169,50 +216,73 @@ std::size_t ConvertVertices(const VertexFormat& format, const std::uint8_t* src,
+                 case CompType::F32: s.scale = 1.0f; break;
+                 }
+             }
+-            s.n = static_cast<std::uint8_t>(Components(attr, f.count));
+             // (an NBT normal's binormal and tangent are read past, not kept)
+-            s.keep = attr == VaNrm ? 3 : s.n;
++            s.keep = static_cast<std::uint8_t>(attr == VaNrm ? 3 : Components(attr, f.count));
+             s.target = static_cast<std::uint8_t>(attr == VaPos ? 0 : attr == VaNrm ? 3 : 14 + (attr - VaTex0) * 2);
+         }
+         if (s.kind != kSkip) {
+-            steps[stepCount++] = s;
++            plan.steps[plan.count++] = s;
+         }
+         stride += bytes;
+     }
++    plan.stride = static_cast<std::uint16_t>(stride);
++    // (vertices without colours read opaque white: the shader decides which
++    // it uses, from the vertex configuration)
++    plan.white0 = !format.present[VaClr0];
++    plan.white1 = !format.present[VaClr1];
++    return plan;
++}
++
++std::size_t ConvertVertices(const ConversionPlan& plan, const std::uint8_t* src, std::size_t size, std::size_t count,
++                            float* out) {
++    const std::size_t stride = plan.stride;
+     if (stride == 0 || src == nullptr || out == nullptr) {
+         return 0;
+     }
+-    // (vertices without colours read opaque white: the shader decides which
+-    // it uses, from the vertex configuration)
+-    const bool white0 = !format.present[VaClr0], white1 = !format.present[VaClr1];
+-    std::size_t done = 0;
+-    for (; done < count && (done + 1) * stride <= size; ++done) {
+-        const std::uint8_t* p = src + done * stride;
+-        float* v = out + done * kVertexFloats;
+-        std::memset(v, 0, kVertexFloats * sizeof(float));
+-        for (unsigned i = 0; i < stepCount; ++i) {
+-            const Step& s = steps[i];
+-            const std::uint8_t* a = p + s.offset;
+-            if (s.kind == kComp) {
+-                const CompType type = static_cast<CompType>(s.type);
+-                for (unsigned c = 0; c < s.keep; ++c) {
+-                    v[s.target + c] = ReadComp(a + c * s.comp, type, s.scale);
+-                }
+-            } else if (s.kind == kColor) {
+-                ReadColor(a, static_cast<ColorType>(s.type), v + s.target);
+-            } else {
+-                // only the low six bits pick a matrix row, as on the hardware (Wiicompiled #376)
+-                v[30] = a[0] & 0x3fu;
+-            }
++    const std::size_t n = count < size / stride ? count : size / stride;
++    // every vertex cleared (white where it has no colour), then each attribute
++    // read for all of them with its reader chosen once - not a switch per
++    // component per vertex
++    for (std::size_t v = 0; v < n; ++v) {
++        float* o = out + v * kVertexFloats;
++        std::memset(o, 0, kVertexFloats * sizeof(float));
++        if (plan.white0) {
++            o[6] = o[7] = o[8] = o[9] = 1.0f;
+         }
+-        if (white0) {
+-            v[6] = v[7] = v[8] = v[9] = 1.0f;
++        if (plan.white1) {
++            o[10] = o[11] = o[12] = o[13] = 1.0f;
+         }
+-        if (white1) {
+-            v[10] = v[11] = v[12] = v[13] = 1.0f;
++    }
++    for (unsigned i = 0; i < plan.count; ++i) {
++        const ConversionStep& s = plan.steps[i];
++        const std::uint8_t* p = src + s.offset;
++        float* o = out + s.target;
++        if (s.kind == kComp) {
++            switch (static_cast<CompType>(s.type)) {
++            case CompType::U8: ReadAll<CompType::U8, 1>(p, stride, o, n, s.keep, s.scale); break;
++            case CompType::S8: ReadAll<CompType::S8, 1>(p, stride, o, n, s.keep, s.scale); break;
++            case CompType::U16: ReadAll<CompType::U16, 2>(p, stride, o, n, s.keep, s.scale); break;
++            case CompType::S16: ReadAll<CompType::S16, 2>(p, stride, o, n, s.keep, s.scale); break;
++            case CompType::F32: ReadAll<CompType::F32, 4>(p, stride, o, n, s.keep, s.scale); break;
++            }
++        } else if (s.kind == kColor) {
++            const ColorType type = static_cast<ColorType>(s.type);
++            for (std::size_t v = 0; v < n; ++v, p += stride, o += kVertexFloats) {
++                ReadColor(p, type, o);
++            }
++        } else {
++            // only the low six bits pick a matrix row, as on the hardware (Wiicompiled #376)
++            for (std::size_t v = 0; v < n; ++v, p += stride, o += kVertexFloats) {
++                o[0] = static_cast<float>(p[0] & 0x3fu);
++            }
+         }
+     }
+-    return done;
++    return n;
++}
++
++std::size_t ConvertVertices(const VertexFormat& format, const std::uint8_t* src, std::size_t size, std::size_t count,
++                            float* out) {
++    return ConvertVertices(PrepareConversion(format), src, size, count, out);
+ }
+ 
+ }  // namespace wiinx::gx
+diff --git a/src/platform/gpu/dk.h b/src/platform/gpu/dk.h
+index 61e47aa..89b166f 100644
+--- a/src/platform/gpu/dk.h
++++ b/src/platform/gpu/dk.h
+@@ -216,6 +216,19 @@ void efb_copy(uint32_t address, uint32_t width, uint32_t height, const Texture&
+               TextureView& depthView, const DkImageRect& source, const wiinx::gx::CommandProcessor::Memory& memory,
+               uint32_t format, bool opaque, const float taps[3], uint32_t lineStep);
+ 
++// The finished frame (`width` x `height` texels of `from`, an image of
++// `imageWidth` x `imageHeight`) onto the screen `to` (`toWidth` x
++// `toHeight`) through the post pass the graphics options ask for: FXAA
++// (bit 9), sharpening (bits 10-11). False when neither is on or the pass cannot
++// be drawn: the caller then blits as before. Outside a pass.
++bool post_present(TextureView& from, uint32_t width, uint32_t height, uint32_t imageWidth, uint32_t imageHeight,
++                  TextureView& to, uint32_t toWidth, uint32_t toHeight);
++
++// `from` stretched over `width` x `height` at (x, y) of `to` (`toWidth` x
++// `toHeight`), blended at `opacity` (an overlay fading out). Outside a pass.
++bool blend_picture(TextureView& from, TextureView& to, uint32_t toWidth, uint32_t toHeight, int32_t x, int32_t y,
++                   uint32_t width, uint32_t height, float opacity, bool filtered);
++
+ // A frame presented: the GX caches age, and what has gone unused is freed.
+ void gx_frame_done();
+ // The next draw binds everything again, whatever changed: a new frame (its
+diff --git a/src/platform/gpu/dk_gx_renderer_switch.cpp b/src/platform/gpu/dk_gx_renderer_switch.cpp
+index 2a8d22c..6a1e730 100644
+--- a/src/platform/gpu/dk_gx_renderer_switch.cpp
++++ b/src/platform/gpu/dk_gx_renderer_switch.cpp
+@@ -11,6 +11,13 @@
+ // before builds no GLSL at all.
+ #include "dk.h"
+ 
++// (a game's settings menu, weak: switch/<game>/native) graphics options, as
++// bits: 0-1 texture filter (0 the game's, 1 bilinear, 2 nearest), 2-4
++// anisotropy (0 off, 1 2x, 2 4x, 3 8x, 4 16x), 5-7 texture LOD bias (0 none,
++// 1 -0.5, 2 -1.0, 3 +0.5, 4 +1.0), 8 fast texture checks, 9 FXAA, 10-11
++// sharpening (0 off, 1 low, 2 high). Read for each sampler and each present.
++extern "C" uint32_t WiinxPortMenuGraphicsOptions() __attribute__((weak));
++
+ #include "wiinx/format/gx/state.hpp"
+ #include "wiinx/format/gx/tev.hpp"
+ #include "wiinx/format/gx/vertex.hpp"
+@@ -185,7 +192,16 @@ uint32_t g_frame = 0;
+ 
+ // keyed by what names the image (address, size, format, levels, palette)
+ std::unordered_map<uint64_t, std::unique_ptr<CachedTexture>> g_textures;
+-std::unordered_map<uint32_t, std::unique_ptr<Sampler>> g_samplers;
++std::unordered_map<uint64_t, std::unique_ptr<Sampler>> g_samplers;
++
++uint32_t graphics_options() { return WiinxPortMenuGraphicsOptions ? WiinxPortMenuGraphicsOptions() : 0u; }
++// (fast texture checks) how long a checked texture is taken as unchanged
++constexpr uint32_t kFastCheckFrames = 4;
++
++// (diagnosis, per 60 frames) textures hashed whole after an invalidate, and
++// the bytes that was
++uint32_t g_fullHashes = 0;
++uint64_t g_fullHashBytes = 0;
+ 
+ uint64_t mix(uint64_t h, uint64_t v) { return (h ^ v) * 0x100000001b3ull; }
+ 
+@@ -216,10 +232,14 @@ uint64_t full_hash(const uint8_t* data, size_t size) {
+ }
+ 
+ // GX's hardware min filter: bit 2 linear, low bits the mip mode (0 none, 1 nearest, 2 linear)
++// The settings menu's texture options (graphics_options bits 0-7) go over the
++// game's: a filter forced, anisotropy, a LOD bias added.
+ Sampler* sampler_for(const TexMap& map) {
+-  const uint32_t key = map.wrapS | map.wrapT << 2 | map.magLinear << 4 | map.minFilter << 5 |
+-                       static_cast<uint32_t>(static_cast<int>(map.lodBias * 32) & 0xFF) << 8 |
+-                       static_cast<uint32_t>(map.minLod * 16) << 16 | static_cast<uint32_t>(map.maxLod * 16) << 24;
++  const uint32_t options = graphics_options() & 0xFFu;
++  const uint64_t key = (map.wrapS | map.wrapT << 2 | map.magLinear << 4 | map.minFilter << 5 |
++                        static_cast<uint32_t>(static_cast<int>(map.lodBias * 32) & 0xFF) << 8 |
++                        static_cast<uint32_t>(map.minLod * 16) << 16 | static_cast<uint32_t>(map.maxLod * 16) << 24) |
++                       static_cast<uint64_t>(options) << 32;
+   auto& slot = g_samplers[key];
+   if (!slot) {
+     slot = std::make_unique<Sampler>();
+@@ -237,6 +257,23 @@ Sampler* sampler_for(const TexMap& map) {
+     s.lodBias = map.lodBias;
+     s.lodClampMin = map.minLod;
+     s.lodClampMax = map.maxLod;
++    const uint32_t filter = options & 3, aniso = (options >> 2) & 7, bias = (options >> 5) & 7;
++    if (filter == 1) {
++      // smooth: linear in and between the levels the texture has
++      s.magFilter = s.minFilter = DkFilter_Linear;
++      if (s.mipFilter != DkMipFilter_None) {
++        s.mipFilter = DkMipFilter_Linear;
++      }
++    } else if (filter == 2) {
++      s.magFilter = s.minFilter = DkFilter_Nearest;  // sharp texels
++    }
++    if (aniso >= 1 && aniso <= 4 && s.minFilter == DkFilter_Linear) {
++      s.maxAnisotropy = static_cast<float>(1u << aniso);
++    }
++    static constexpr float kBias[] = {0.0f, -0.5f, -1.0f, 0.5f, 1.0f};
++    if (bias < 5) {
++      s.lodBias += kBias[bias];
++    }
+   }
+   return slot.get();
+ }
+@@ -347,16 +384,27 @@ TextureView* texture_for(const State& state, const TexMap& map, const CommandPro
+     slot->lastUsed = g_frame;
+     return &slot->view;
+   }
++  // (fast texture checks, graphics option bit 8) a texture checked in the
++  // last few frames is taken as unchanged, invalidated or not, and an older
++  // one is checked by its sampled hash alone: a battle frame binds a hundred
++  // textures, and hashing each whole after every invalidate is costly
++  const bool fast = (graphics_options() & 0x100u) != 0;
++  if (fast && slot && g_frame - slot->checkedFrame < kFastCheckFrames) {
++    slot->lastUsed = g_frame;
++    return &slot->view;
++  }
+   uint64_t contents = sample_hash(data, size);
+   uint64_t full = 0;
+   if (tlut) {
+     contents = mix(contents, sample_hash(tlut, load.entries * 2));
+   }
+   const auto whole = [&] {
++    ++g_fullHashes;
++    g_fullHashBytes += size;
+     uint64_t h = full_hash(data, size);
+     return tlut ? mix(h, full_hash(tlut, load.entries * 2)) : h;
+   };
+-  if (slot && slot->checkedInvalidation != invalidation) {
++  if (!fast && slot && slot->checkedInvalidation != invalidation) {
+     full = whole();
+     if (slot->full == full) {
+       slot->contents = contents;
+@@ -365,6 +413,7 @@ TextureView* texture_for(const State& state, const TexMap& map, const CommandPro
+       return &slot->view;
+     }
+   } else if (slot && slot->contents == contents) {
++    slot->checkedInvalidation = invalidation;
+     slot->lastUsed = slot->checkedFrame = g_frame;
+     return &slot->view;
+   }
+@@ -499,6 +548,10 @@ void gx_frame_done() {
+   if (g_frame % 60 != 0) {
+     return;
+   }
++  log("gx-tex: last 60 frames %u textures hashed whole after an invalidate (%llu KB), %zu cached", g_fullHashes,
++      static_cast<unsigned long long>(g_fullHashBytes / 1024), g_textures.size());
++  g_fullHashes = 0;
++  g_fullHashBytes = 0;
+   for (auto it = g_textures.begin(); it != g_textures.end();) {
+     if (g_frame - it->second->lastUsed > kEvictAge) {
+       destroy(it->second->view);
+@@ -713,6 +766,220 @@ void efb_copy(uint32_t address, uint32_t width, uint32_t height, const Texture&
+   slot->ram = ram_hash(memory, address, width, height);
+ }
+ 
++
++// ---------- the post pass at present (graphics options: FXAA, sharpening)
++//
++// The frame reaches the screen through a full-screen pass instead of the 2D
++// engine's scaled blit when the player asks for either: FXAA (Lottes' console
++// FXAA: the edge's direction from the luma of the four diagonal neighbours,
++// two and four taps along it) smooths the jagged edges the EFB has no
++// multisampling for, and an unsharp mask against the same four neighbours
++// sharpens what the upscale to the screen softens. Both read the frame
++// stretched over the screen with linear filtering, as the blit did.
++namespace {
++constexpr char kPostFragment[] = R"(#version 460
++layout (location = 0) out vec4 outColor;
++layout (binding = 0) uniform sampler2D source;
++layout (std140, binding = 0) uniform Post {
++    vec4 area;   // texels used: width, height; one texel: 1 / image width, 1 / image height
++    vec4 info;   // target width, height; FXAA (1) or not (0); sharpening amount
++};
++
++vec3 at(vec2 uv) {
++    // (within the texels the frame uses: the image is larger)
++    return texture(source, clamp(uv, 0.5 * area.zw, (area.xy - 0.5) * area.zw)).rgb;
++}
++
++float luma(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }
++
++void main() {
++    vec2 px = area.zw;
++    vec2 uv = gl_FragCoord.xy / info.xy * area.xy * px;
++    vec3 m = at(uv);
++    vec3 nw = at(uv + vec2(-1.0, -1.0) * px);
++    vec3 ne = at(uv + vec2(1.0, -1.0) * px);
++    vec3 sw = at(uv + vec2(-1.0, 1.0) * px);
++    vec3 se = at(uv + vec2(1.0, 1.0) * px);
++    vec3 color = m;
++    if (info.z > 0.5) {
++        float lNW = luma(nw), lNE = luma(ne), lSW = luma(sw), lSE = luma(se), lM = luma(m);
++        float lMin = min(lM, min(min(lNW, lNE), min(lSW, lSE)));
++        float lMax = max(lM, max(max(lNW, lNE), max(lSW, lSE)));
++        vec2 dir = vec2(-((lNW + lNE) - (lSW + lSE)), (lNW + lSW) - (lNE + lSE));
++        float reduce = max((lNW + lNE + lSW + lSE) * (0.25 / 8.0), 1.0 / 128.0);
++        float rcpMin = 1.0 / (min(abs(dir.x), abs(dir.y)) + reduce);
++        dir = clamp(dir * rcpMin, vec2(-8.0), vec2(8.0)) * px;
++        vec3 a = 0.5 * (at(uv + dir * (1.0 / 3.0 - 0.5)) + at(uv + dir * (2.0 / 3.0 - 0.5)));
++        vec3 b = a * 0.5 + 0.25 * (at(uv - dir * 0.5) + at(uv + dir * 0.5));
++        float lB = luma(b);
++        color = (lB < lMin || lB > lMax) ? a : b;
++    }
++    if (info.w > 0.0) {
++        vec3 blur = 0.25 * (nw + ne + sw + se);
++        color = clamp(color + info.w * (m - blur), 0.0, 1.0);
++    }
++    outColor = vec4(color, 1.0);
++}
++)";
++
++struct PostUniforms {
++  float area[4];
++  float info[4];
++};
++}  // namespace
++
++bool post_present(TextureView& from, uint32_t width, uint32_t height, uint32_t imageWidth, uint32_t imageHeight,
++                  TextureView& to, uint32_t toWidth, uint32_t toHeight) {
++  const uint32_t options = graphics_options();
++  const bool fxaa = (options & 0x200u) != 0;
++  const uint32_t sharpen = (options >> 10) & 3;
++  if ((!fxaa && sharpen == 0) || width == 0 || height == 0 || imageWidth == 0 || imageHeight == 0 || toWidth == 0 ||
++      toHeight == 0) {
++    return false;
++  }
++  static const DkShader* const vertex = shader(ShaderStage::Vertex, kCopyVertex);
++  static const DkShader* const fragment = shader(ShaderStage::Fragment, kPostFragment);
++  static Sampler linear = [] {
++    Sampler s;
++    dkSamplerDefaults(&s.sampler);
++    s.sampler.minFilter = s.sampler.magFilter = DkFilter_Linear;
++    s.sampler.wrapMode[0] = s.sampler.wrapMode[1] = DkWrapMode_ClampToEdge;
++    return s;
++  }();
++  const int32_t samplerSlot = sampler_slot(linear);
++  const int32_t imageSlot = image_slot(from);
++  PostUniforms u{};
++  u.area[0] = static_cast<float>(width);
++  u.area[1] = static_cast<float>(height);
++  u.area[2] = 1.0f / static_cast<float>(imageWidth);
++  u.area[3] = 1.0f / static_cast<float>(imageHeight);
++  u.info[0] = static_cast<float>(toWidth);
++  u.info[1] = static_cast<float>(toHeight);
++  u.info[2] = fxaa ? 1.0f : 0.0f;
++  u.info[3] = sharpen == 1 ? 0.5f : sharpen == 2 ? 1.0f : 0.0f;
++  const DkGpuAddr uniforms = stage_bytes(&u, sizeof(u), DK_UNIFORM_BUF_ALIGNMENT);
++  if (!vertex || !fragment || samplerSlot < 0 || imageSlot < 0 || !uniforms) {
++    return false;
++  }
++  DkCmdBuf cmd = commands();
++  // (the frame was put into its image by the 2D engine)
++  dkCmdBufBarrier(cmd, DkBarrier_Full, DkInvalidateFlags_Image);
++  bind_descriptor_sets();
++  const DkImageView* target = &to.view;
++  dkCmdBufBindRenderTargets(cmd, &target, 1, nullptr);
++  const DkViewport viewport{0.0f, 0.0f, static_cast<float>(toWidth), static_cast<float>(toHeight), 0.0f, 1.0f};
++  dkCmdBufSetViewports(cmd, 0, &viewport, 1);
++  const DkScissor all{0, 0, toWidth, toHeight};
++  dkCmdBufSetScissors(cmd, 0, &all, 1);
++  PixelState plain;  // no blending, no depth, every channel written, nothing culled
++  plain.depthTest = false;
++  plain.depthWrite = false;
++  plain.cull = CullMode::None;
++  plain.alphaWrite = true;
++  plain.efbAlpha = true;
++  bind(pipeline_state(plain));
++  const DkShader* shaders[] = {vertex, fragment};
++  dkCmdBufBindShaders(cmd, DkStageFlag_GraphicsMask, shaders, 2);
++  dkCmdBufBindUniformBuffer(cmd, DkStage_Fragment, 0, uniforms, align_up(sizeof(u), DK_UNIFORM_BUF_ALIGNMENT));
++  dkCmdBufBindTexture(cmd, DkStage_Fragment, 0,
++                      dkMakeTextureHandle(static_cast<uint32_t>(imageSlot), static_cast<uint32_t>(samplerSlot)));
++  dkCmdBufBindVtxAttribState(cmd, nullptr, 0);
++  dkCmdBufBindVtxBufferState(cmd, nullptr, 0);
++  dkCmdBufDraw(cmd, DkPrimitive_Triangles, 3, 1, 0, 0);
++  dkCmdBufBarrier(cmd, DkBarrier_Fragments, DkInvalidateFlags_Image);
++  gx_rebind_all();
++  return true;
++}
++
++
++// ---------- a picture laid over the screen, blended (an overlay fading out)
++namespace {
++constexpr char kBlendFragment[] = R"(#version 460
++layout (location = 0) out vec4 outColor;
++layout (binding = 0) uniform sampler2D picture;
++layout (std140, binding = 0) uniform Blend {
++    vec4 rect;   // where on the target: x, y, width, height
++    vec4 info;   // opacity, 0..1
++};
++void main() {
++    vec2 uv = (gl_FragCoord.xy - rect.xy) / rect.zw;
++    outColor = vec4(texture(picture, uv).rgb, info.x);
++}
++)";
++
++struct BlendUniforms {
++  float rect[4];
++  float info[4];
++};
++}  // namespace
++
++bool blend_picture(TextureView& from, TextureView& to, uint32_t toWidth, uint32_t toHeight, int32_t x, int32_t y,
++                   uint32_t width, uint32_t height, float opacity, bool filtered) {
++  if (width == 0 || height == 0 || toWidth == 0 || toHeight == 0) {
++    return false;
++  }
++  static const DkShader* const vertex = shader(ShaderStage::Vertex, kCopyVertex);
++  static const DkShader* const fragment = shader(ShaderStage::Fragment, kBlendFragment);
++  static Sampler linear = [] {
++    Sampler s;
++    dkSamplerDefaults(&s.sampler);
++    s.sampler.minFilter = s.sampler.magFilter = DkFilter_Linear;
++    s.sampler.wrapMode[0] = s.sampler.wrapMode[1] = DkWrapMode_ClampToEdge;
++    return s;
++  }();
++  static Sampler nearest = [] {
++    Sampler s;
++    dkSamplerDefaults(&s.sampler);
++    s.sampler.minFilter = s.sampler.magFilter = DkFilter_Nearest;
++    s.sampler.wrapMode[0] = s.sampler.wrapMode[1] = DkWrapMode_ClampToEdge;
++    return s;
++  }();
++  const int32_t samplerSlot = sampler_slot(filtered ? linear : nearest);
++  const int32_t imageSlot = image_slot(from);
++  BlendUniforms u{};
++  u.rect[0] = static_cast<float>(x);
++  u.rect[1] = static_cast<float>(y);
++  u.rect[2] = static_cast<float>(width);
++  u.rect[3] = static_cast<float>(height);
++  u.info[0] = opacity;
++  const DkGpuAddr uniforms = stage_bytes(&u, sizeof(u), DK_UNIFORM_BUF_ALIGNMENT);
++  if (!vertex || !fragment || samplerSlot < 0 || imageSlot < 0 || !uniforms) {
++    return false;
++  }
++  DkCmdBuf cmd = commands();
++  dkCmdBufBarrier(cmd, DkBarrier_Full, DkInvalidateFlags_Image);
++  bind_descriptor_sets();
++  const DkImageView* target = &to.view;
++  dkCmdBufBindRenderTargets(cmd, &target, 1, nullptr);
++  // (the one triangle covers the target; the scissor keeps it to the picture)
++  const DkViewport viewport{0.0f, 0.0f, static_cast<float>(toWidth), static_cast<float>(toHeight), 0.0f, 1.0f};
++  dkCmdBufSetViewports(cmd, 0, &viewport, 1);
++  const uint32_t x0 = static_cast<uint32_t>(std::max<int32_t>(x, 0)), y0 = static_cast<uint32_t>(std::max<int32_t>(y, 0));
++  const DkScissor area{x0, y0, std::min(width, toWidth - std::min(x0, toWidth)),
++                       std::min(height, toHeight - std::min(y0, toHeight))};
++  dkCmdBufSetScissors(cmd, 0, &area, 1);
++  PixelState blended;
++  blended.blendMode = BlendMode::Blend;
++  blended.srcFactor = BlendFactor::SrcAlpha;
++  blended.dstFactor = BlendFactor::InvSrcAlpha;
++  blended.depthTest = false;
++  blended.depthWrite = false;
++  blended.cull = CullMode::None;
++  blended.alphaWrite = false;
++  bind(pipeline_state(blended));
++  const DkShader* shaders[] = {vertex, fragment};
++  dkCmdBufBindShaders(cmd, DkStageFlag_GraphicsMask, shaders, 2);
++  dkCmdBufBindUniformBuffer(cmd, DkStage_Fragment, 0, uniforms, align_up(sizeof(u), DK_UNIFORM_BUF_ALIGNMENT));
++  dkCmdBufBindTexture(cmd, DkStage_Fragment, 0,
++                      dkMakeTextureHandle(static_cast<uint32_t>(imageSlot), static_cast<uint32_t>(samplerSlot)));
++  dkCmdBufBindVtxAttribState(cmd, nullptr, 0);
++  dkCmdBufBindVtxBufferState(cmd, nullptr, 0);
++  dkCmdBufDraw(cmd, DkPrimitive_Triangles, 3, 1, 0, 0);
++  dkCmdBufBarrier(cmd, DkBarrier_Fragments, DkInvalidateFlags_Image);
++  gx_rebind_all();
++  return true;
++}
++
+ void shutdown_gx() {
+   for (auto& [key, cached] : g_textures) {
+     destroy(cached->view);
+@@ -1334,9 +1601,10 @@ bool draw_gx(const State& state, const Draw& draw, uint32_t width, uint32_t heig
+   // the vertices, converted where the GPU reads them
+   const uint32_t vertexBytes = static_cast<uint32_t>(draw.count * kVertexFloats * sizeof(float));
+   Allocation vertices = stage(vertexBytes, 16);
++  float* const out = vertices ? static_cast<float*>(vertices.cpu()) : nullptr;
+   if (!vertices ||
+-      ConvertVertices(draw.format, draw.records, draw.bytes, draw.count, static_cast<float*>(vertices.cpu())) !=
+-          draw.count) {
++      (draw.plan ? ConvertVertices(*draw.plan, draw.records, draw.bytes, draw.count, out)
++                 : ConvertVertices(draw.format, draw.records, draw.bytes, draw.count, out)) != draw.count) {
+     return false;
+   }
+   if (probing()) {
+diff --git a/src/platform/gpu/gx_native_switch.cpp b/src/platform/gpu/gx_native_switch.cpp
+index 7d88ab2..e04dedf 100644
+--- a/src/platform/gpu/gx_native_switch.cpp
++++ b/src/platform/gpu/gx_native_switch.cpp
+@@ -12,6 +12,7 @@
+ #include <algorithm>
+ #include <switch.h>
+ #include <cstdio>
++#include <chrono>
+ #include <condition_variable>
+ #include <cstring>
+ #include <array>
+@@ -37,8 +38,9 @@ struct WiinxOverlayImage {
+   const uint32_t* pixels;  // RGBA8, width * height, top row first
+   uint32_t width, height;  // in the image's own pixels
+   uint32_t version;        // changes whenever the pixels do
+-  uint32_t scale;          // screen pixels per image pixel
++  uint32_t scale;          // screen pixels per image pixel; 0 stretched over the screen; 100 and up a percentage
+   int32_t x, y;            // top left on the screen
++  uint32_t alpha;          // 0 opaque; else its opacity, of 255 (drawn blended: a picture fading out)
+ };
+ struct WiinxRenderStats {
+   uint32_t periodUs;        // what the numbers below cover
+@@ -52,7 +54,18 @@ struct WiinxRenderStats {
+   uint32_t presents;        // screens presented
+   uint32_t acquireWaitUs;   // render thread waiting for a screen image (display)
+   uint32_t gpuWaitUs;       // render thread waiting for the GPU at a frame's end
++  uint32_t skipped;         // frames left undrawn (WiinxPortMenuFrameskip)
+ };
++// - WiinxPortMenuFrameskip: at each frame's end, 1 to let the renderer leave
++//   the next frame undrawn when it is behind (never two in a row), 2 to leave
++//   every other frame undrawn, 0 never.
++extern "C" uint32_t WiinxPortMenuFrameskip() __attribute__((weak));
++// - WiinxPortMenuIdlePresent: true while the game wants frames presented even
++//   when it presents none (its splash and loading bar during the first load).
++extern "C" bool WiinxPortMenuIdlePresent() __attribute__((weak));
++// (app/main.cpp) the boot splash's framebuffer handed back, before deko3d
++// takes the screen.
++void SwitchBootSplashRelease() noexcept;
+ extern "C" bool WiinxPortMenuFpsCounter() __attribute__((weak));
+ extern "C" bool WiinxPortMenuEfbSize(uint32_t screenWidth, uint32_t screenHeight, uint32_t* width,
+                                      uint32_t* height) __attribute__((weak));
+@@ -84,6 +97,12 @@ struct Timing {
+   // and for the GPU at the frame's end (its fence); and how many presents
+   uint64_t acquire = 0, frameDone = 0, presents = 0;
+   uint64_t lists = 0, listBytes = 0;   // (render thread) display lists called
++  // (render thread) the render thread's time by what it was given: FIFO
++  // bytes, display lists, texture copies, display copies, presents - a
++  // loading screen busy for 1.8 s in 60 frames with 80 ms of commands and
++  // draws (testing run 11) is read off these
++  uint64_t byKind[6] = {};
++  uint64_t skipped = 0;  // frames left undrawn
+   // (game thread; the FIFO counts only grow, written by it alone: a plain
+   // load and store, as the gather pipe writes them a word at a time)
+   std::atomic<uint64_t> fifoBytes{0}, fifoWrites{0}, drawDoneWait{0}, frameWait{0};
+@@ -106,6 +125,14 @@ struct AtomicTicks {
+ // GX code reads CP array bases: cached MEM1/MEM2 first
+ const uint8_t* guest_bytes(uint32_t address, uint32_t size) {
+   const uint32_t physical = address & 0x1FFFFFFF;
++  // (the page table first: a battle frame looks up three or four arrays for
++  // each of its thousands of draws, and Contains then GetPointer was two
++  // lookups each)
++  if (physical != 0) {
++    if (uint8_t* fast = MemoryInline::GetPointerFast(physical | 0x80000000u, size)) {
++      return fast;
++    }
++  }
+   for (const uint32_t base : {0x80000000u, 0xC0000000u, 0u}) {
+     const uint32_t at = physical | base;
+     if (physical != 0 && Memory::Contains(at, size)) {
+@@ -156,6 +183,7 @@ struct Renderer {
+   struct Xfb {
+     uint32_t address = 0;
+     dk::Texture image;
++    dk::TextureView view;  // (the post pass samples it)
+     uint32_t width = 0, height = 0;
+     uint32_t used = 0;  // when it was last copied into (for reuse)
+   };
+@@ -184,6 +212,16 @@ struct Renderer {
+   uint16_t displayLeft = 0, displayTop = 0, displayWidth = 640, displayHeight = 480;
+   dk::Texture depth;
+   dk::TextureView depthView;
++  // Frameskip (WiinxPortMenuFrameskip): when a frame took the render thread
++  // longer than a 60 Hz frame while the game thread waited for it, the next
++  // one is read but not drawn - no vertices converted, no GPU draws, no
++  // copies, not presented: the screen keeps the frame before. The game's own
++  // pacing waits for the render thread, so a crowded battle drawn at 20-26
++  // fps was the whole game at 20-26 fps, in slow motion (testing run 11).
++  uint32_t lastShown = 0;    // the XFB the last present showed (an idle present shows it again)
++  bool skip = false;         // this frame is not drawn
++  bool skippedLast = false;  // the frame before was not: never two in a row
++  uint64_t frameBusy = 0;    // the render thread's ticks on this frame so far
+ 
+   // Draws that share a state, merged into one: a menu makes thousands of tiny
+   // draws a frame (a glyph, a button's corner) that differ only in their
+@@ -340,6 +378,12 @@ struct Renderer {
+   }
+ 
+   void draw(const wiinx::gx::Draw& d) {
++    if (skip) {
++      // a frame left undrawn (frameskip): the command processor still read
++      // the draw, so the state after it is right; nothing is converted or sent
++      ++counts.draws;
++      return;
++    }
+     if (!passOpen) {
+       // A frame's first draw opens it: the screen as the EFB, cleared as the
+       // copy clear registers say (begin_frame). VI presents it at the copy.
+@@ -388,7 +432,10 @@ struct Renderer {
+     if (batch.vertices.size() < need) {
+       batch.vertices.resize(need > batch.vertices.size() * 2 ? need : batch.vertices.size() * 2);
+     }
+-    if (wiinx::gx::ConvertVertices(d.format, d.records, d.bytes, d.count, batch.vertices.data() + at) != d.count) {
++    const size_t converted =
++        d.plan ? wiinx::gx::ConvertVertices(*d.plan, d.records, d.bytes, d.count, batch.vertices.data() + at)
++               : wiinx::gx::ConvertVertices(d.format, d.records, d.bytes, d.count, batch.vertices.data() + at);
++    if (converted != d.count) {
+       ++counts.refused;
+       return;
+     }
+@@ -419,8 +466,27 @@ Renderer& renderer() {
+ 
+ } // namespace
+ 
++void present_now(uint32_t address);  // (below)
++
+ bool initialize() {
+-  static const bool up = dk::initialize() && dk::initialize_screen(DkImageFormat_RGBA8_Unorm);
++  static const bool up = [] {
++    if (!dk::initialize()) {
++      return false;
++    }
++    // (the boot splash, when the game has one, stayed on the screen until
++    // now: its framebuffer goes before deko3d's swapchain takes the window)
++    SwitchBootSplashRelease();
++    return dk::initialize_screen(DkImageFormat_RGBA8_Unorm);
++  }();
++  // ...and one frame at once, of nothing but the game's overlays (its splash
++  // picture): the game presents its first frame seconds later (7.5 s of
++  // loading in Sengoku Basara 2 Heroes), and until then the screen was black
++  // between two showings of the splash. (The first call is GXInit's, on the
++  // game thread, before the render thread exists.)
++  static std::atomic<bool> firstShown{false};
++  if (up && !firstShown.exchange(true)) {
++    present_now(0);
++  }
+   return up;
+ }
+ 
+@@ -660,11 +726,13 @@ void draw_overlay(Renderer& r) {
+ 
+ // The game's own pictures over the finished frame (WiinxPortMenuOverlays): each
+ // a texture written again only when its pixels change, put on the screen by the
+-// 2D engine - scaled whole, nearest, so a small CPU-drawn picture stays sharp.
++// 2D engine - scaled whole, nearest, so a small CPU-drawn picture stays sharp;
++// or, scale 0, stretched over the whole screen (a splash picture).
+ void draw_port_overlays(Renderer& r) {
+-  constexpr uint32_t kMax = 4;
++  constexpr uint32_t kMax = 6;
+   struct Uploaded {
+     dk::Texture texture;
++    dk::TextureView view;  // (a blended picture is drawn from it)
+     uint32_t version = 0;
+     bool written = false;
+   };
+@@ -683,6 +751,7 @@ void draw_port_overlays(Renderer& r) {
+     }
+     if (!slot.texture.block || slot.texture.width != image.width || slot.texture.height != image.height) {
+       if (slot.texture.block) {
++        dk::destroy(slot.view);
+         dk::destroy(slot.texture);
+       }
+       slot.texture = dk::create_texture(DkImageFormat_RGBA8_Unorm, image.width, image.height);
+@@ -690,6 +759,7 @@ void draw_port_overlays(Renderer& r) {
+       if (!slot.texture.block) {
+         continue;
+       }
++      slot.view = dk::make_view(slot.texture);
+     }
+     if (!slot.written || slot.version != image.version) {
+       dk::write_texture(slot.texture, 0, 0, 0, 0, image.width, image.height, image.pixels,
+@@ -697,6 +767,46 @@ void draw_port_overlays(Renderer& r) {
+       slot.version = image.version;
+       slot.written = true;
+     }
++    if (image.alpha != 0 && (image.scale == 0 || image.scale >= 100)) {
++      // fading out: blended over what is there (a splash over the game's
++      // first frames, not over black)
++      const bool stretched = image.scale == 0;
++      const uint32_t w = stretched ? r.screen->width : image.width * image.scale / 100;
++      const uint32_t h = stretched ? r.screen->height : image.height * image.scale / 100;
++      dk::blend_picture(slot.view, r.screenView, r.screen->width, r.screen->height, stretched ? 0 : image.x,
++                        stretched ? 0 : image.y, w, h, static_cast<float>(image.alpha) / 255.0f,
++                        stretched || image.scale != 100);
++      barrier = false;  // (the 2D engine's next copy waits for it again)
++      continue;
++    }
++    if (image.scale == 0) {
++      // (a splash picture) stretched over the whole screen, filtered
++      if (!barrier) {
++        dkCmdBufBarrier(dk::commands(), DkBarrier_Full, 0);
++        barrier = true;
++      }
++      dk::copy_texture(slot.texture, 0, DkImageRect{0, 0, 0, image.width, image.height, 1}, *r.screen, 0,
++                       DkImageRect{0, 0, 0, r.screen->width, r.screen->height, 1}, /*filter=*/true);
++      continue;
++    }
++    if (image.scale >= 100) {
++      // a percentage, filtered (a picture drawn at high resolution, as large
++      // on a TV as on the handheld screen); kept whole on the screen or not shown
++      const uint32_t w = image.width * image.scale / 100, h = image.height * image.scale / 100;
++      const int32_t x = std::max<int32_t>(image.x, 0), y = std::max<int32_t>(image.y, 0);
++      if (w == 0 || h == 0 || static_cast<uint32_t>(x) + w > r.screen->width ||
++          static_cast<uint32_t>(y) + h > r.screen->height) {
++        continue;
++      }
++      if (!barrier) {
++        dkCmdBufBarrier(dk::commands(), DkBarrier_Full, 0);
++        barrier = true;
++      }
++      dk::copy_texture(slot.texture, 0, DkImageRect{0, 0, 0, image.width, image.height, 1}, *r.screen, 0,
++                       DkImageRect{static_cast<uint32_t>(x), static_cast<uint32_t>(y), 0, w, h, 1},
++                       /*filter=*/image.scale != 100);
++      continue;
++    }
+     const uint32_t scale = std::max<uint32_t>(image.scale, 1);
+     const int32_t x = std::max<int32_t>(image.x, 0), y = std::max<int32_t>(image.y, 0);
+     const uint32_t width = std::min<uint32_t>(image.width * scale, r.screen->width - std::min<uint32_t>(x, r.screen->width));
+@@ -720,52 +830,58 @@ void draw_port_overlays(Renderer& r) {
+ void copy_display_now(uint32_t address, bool clear) {
+   Renderer& r = renderer();
+   flush_now();
+-  if (!r.passOpen) {
+-    // A frame with no draws (a cleared loading screen) is still shown.
+-    begin_frame();
+-  }
+-  if (!r.passOpen || !r.framePass) {
+-    return;
+-  }
+-  r.send_batch();
+-  if (r.snapFrame) {
+-    snapshot(r, 99999);  // (the frame as finished)
+-  }
+-  dk::end_pass();
+-  // What the display copy takes (GXSetDispCopySrc) stretched over the whole
+-  // screen, as VI stretches the XFB: Mario Kart Wii draws 608x456 of the EFB,
+-  // and showing all 640x480 of it left black bars on the right and bottom.
+-  {
+-    const float sx = static_cast<float>(r.width) / 640.0f, sy = static_cast<float>(r.height) / 480.0f;
+-    const uint32_t x0 = std::min<uint32_t>(static_cast<uint32_t>(r.displayLeft * sx), r.width);
+-    const uint32_t y0 = std::min<uint32_t>(static_cast<uint32_t>(r.displayTop * sy), r.efbRows);
+-    const uint32_t x1 = std::min<uint32_t>(static_cast<uint32_t>((r.displayLeft + r.displayWidth) * sx), r.width);
+-    const uint32_t y1 =
+-        std::min<uint32_t>(static_cast<uint32_t>((r.displayTop + r.displayHeight) * sy), r.efbRows);
+-    // the XFB this copy goes to: the one already kept for that address, or
+-    // the slot copied into longest ago
+-    Renderer::Xfb* xfb = nullptr;
+-    for (auto& slot : r.xfbs) {
+-      if (slot.address == address && slot.image.block) {
+-        xfb = &slot;
+-      }
++  // (a frame not drawn, frameskip: the XFB keeps the frame before)
++  if (!r.skip) {
++    if (!r.passOpen) {
++      // A frame with no draws (a cleared loading screen) is still shown.
++      begin_frame();
+     }
+-    if (!xfb) {
+-      xfb = &*std::min_element(r.xfbs.begin(), r.xfbs.end(),
+-                               [](const Renderer::Xfb& a, const Renderer::Xfb& b) { return a.used < b.used; });
+-      if (!xfb->image.block) {
+-        uint32_t imageWidth = 0, imageHeight = 0;
+-        dk::screen_image_size(&imageWidth, &imageHeight);
+-        xfb->image = dk::create_texture(DkImageFormat_RGBA8_Unorm, imageWidth, imageHeight, 1, 1, 1, dk::TextureRender);
+-      }
+-      xfb->address = address;
++    if (!r.passOpen || !r.framePass) {
++      return;
+     }
+-    xfb->used = ++r.copies;
+-    xfb->width = r.width;
+-    xfb->height = r.height;
+-    if (x1 > x0 && y1 > y0 && xfb->image.block) {
+-      dk::copy_texture(r.efb, 0, DkImageRect{x0, y0, 0, x1 - x0, y1 - y0, 1}, xfb->image, 0,
+-                       DkImageRect{0, 0, 0, r.width, r.height, 1}, /*filter=*/true);
++    r.send_batch();
++    if (r.snapFrame) {
++      snapshot(r, 99999);  // (the frame as finished)
++    }
++    dk::end_pass();
++    // What the display copy takes (GXSetDispCopySrc) stretched over the whole
++    // screen, as VI stretches the XFB: Mario Kart Wii draws 608x456 of the EFB,
++    // and showing all 640x480 of it left black bars on the right and bottom.
++    {
++      const float sx = static_cast<float>(r.width) / 640.0f, sy = static_cast<float>(r.height) / 480.0f;
++      const uint32_t x0 = std::min<uint32_t>(static_cast<uint32_t>(r.displayLeft * sx), r.width);
++      const uint32_t y0 = std::min<uint32_t>(static_cast<uint32_t>(r.displayTop * sy), r.efbRows);
++      const uint32_t x1 = std::min<uint32_t>(static_cast<uint32_t>((r.displayLeft + r.displayWidth) * sx), r.width);
++      const uint32_t y1 =
++          std::min<uint32_t>(static_cast<uint32_t>((r.displayTop + r.displayHeight) * sy), r.efbRows);
++      // the XFB this copy goes to: the one already kept for that address, or
++      // the slot copied into longest ago
++      Renderer::Xfb* xfb = nullptr;
++      for (auto& slot : r.xfbs) {
++        if (slot.address == address && slot.image.block) {
++          xfb = &slot;
++        }
++      }
++      if (!xfb) {
++        xfb = &*std::min_element(r.xfbs.begin(), r.xfbs.end(),
++                                 [](const Renderer::Xfb& a, const Renderer::Xfb& b) { return a.used < b.used; });
++        if (!xfb->image.block) {
++          uint32_t imageWidth = 0, imageHeight = 0;
++          dk::screen_image_size(&imageWidth, &imageHeight);
++          xfb->image = dk::create_texture(DkImageFormat_RGBA8_Unorm, imageWidth, imageHeight, 1, 1, 1, dk::TextureRender);
++        if (xfb->image.block) {
++          xfb->view = dk::make_view(xfb->image);
++        }
++        }
++        xfb->address = address;
++      }
++      xfb->used = ++r.copies;
++      xfb->width = r.width;
++      xfb->height = r.height;
++      if (x1 > x0 && y1 > y0 && xfb->image.block) {
++        dk::copy_texture(r.efb, 0, DkImageRect{x0, y0, 0, x1 - x0, y1 - y0, 1}, xfb->image, 0,
++                         DkImageRect{0, 0, 0, r.width, r.height, 1}, /*filter=*/true);
++      }
+     }
+   }
+   r.clearNext = clear;
+@@ -839,6 +955,15 @@ void copy_display_now(uint32_t address, bool clear) {
+             static_cast<unsigned long long>(g_timing.presents),
+             static_cast<unsigned long long>(ticks_us(g_timing.acquire) / 1000),
+             static_cast<unsigned long long>(ticks_us(g_timing.frameDone) / 1000));
++    dk::log("gx-native: by kind: FIFO %llu ms, lists %llu ms, texture copies %llu ms, display copies %llu ms, "
++            "presents %llu ms; %llu frames not drawn; %llu vertex attributes looked up one by one",
++            static_cast<unsigned long long>(ticks_us(g_timing.byKind[0]) / 1000),
++            static_cast<unsigned long long>(ticks_us(g_timing.byKind[1]) / 1000),
++            static_cast<unsigned long long>(ticks_us(g_timing.byKind[2]) / 1000),
++            static_cast<unsigned long long>(ticks_us(g_timing.byKind[4]) / 1000),
++            static_cast<unsigned long long>(ticks_us(g_timing.byKind[5]) / 1000),
++            static_cast<unsigned long long>(g_timing.skipped),
++            static_cast<unsigned long long>(r.processor.TakeSlowLookups()));
+     // (the GPU draws are sent from inside the command processor's run: its own
+     // share is the difference)
+     dk::log("gx-native: time: last 60 frames in %llu ms; render thread busy %llu ms (commands %llu, GPU draws "
+@@ -869,6 +994,7 @@ void copy_display_now(uint32_t address, bool clear) {
+       stats.presents = static_cast<uint32_t>(g_timing.presents);
+       stats.acquireWaitUs = static_cast<uint32_t>(ticks_us(g_timing.acquire));
+       stats.gpuWaitUs = static_cast<uint32_t>(ticks_us(g_timing.frameDone));
++      stats.skipped = static_cast<uint32_t>(g_timing.skipped);
+       WiinxPortMenuRenderStats(&stats);
+     }
+     last = now;
+@@ -877,6 +1003,8 @@ void copy_display_now(uint32_t address, bool clear) {
+     g_timing.cp = g_timing.gpu = g_timing.busy = 0;
+     g_timing.acquire = g_timing.frameDone = g_timing.presents = 0;
+     g_timing.lists = g_timing.listBytes = 0;
++    std::fill(std::begin(g_timing.byKind), std::end(g_timing.byKind), 0ull);
++    g_timing.skipped = 0;
+     std::fill(r.splits.begin(), r.splits.end(), 0u);
+     total = {};
+   }
+@@ -895,6 +1023,12 @@ void present_now(uint32_t address) {
+   if (!initialize()) {
+     return;
+   }
++  if (r.skip) {
++    // a frame not drawn: the screen keeps the one before
++    ++g_timing.skipped;
++    return;
++  }
++  r.lastShown = address;
+   const bool reopenEfb = r.passOpen;  // (the next frame's draws already begun)
+   if (reopenEfb) {
+     flush_now();
+@@ -915,15 +1049,19 @@ void present_now(uint32_t address) {
+     std::fclose(r.trace);
+     r.trace = nullptr;
+   }
+-  const Renderer::Xfb* shown = nullptr;
+-  for (const auto& slot : r.xfbs) {
++  Renderer::Xfb* shown = nullptr;
++  for (auto& slot : r.xfbs) {
+     if (address != 0 && slot.address == address && slot.image.block && slot.width != 0) {
+       shown = &slot;
+     }
+   }
+   if (shown) {
+-    dk::copy_texture(shown->image, 0, DkImageRect{0, 0, 0, shown->width, shown->height, 1}, screen, 0,
+-                     DkImageRect{0, 0, 0, screen.width, screen.height, 1}, /*filter=*/true);
++    // (through the post pass when the player asked for FXAA or sharpening)
++    if (!dk::post_present(shown->view, shown->width, shown->height, shown->image.width, shown->image.height,
++                          r.screenView, screen.width, screen.height)) {
++      dk::copy_texture(shown->image, 0, DkImageRect{0, 0, 0, shown->width, shown->height, 1}, screen, 0,
++                       DkImageRect{0, 0, 0, screen.width, screen.height, 1}, /*filter=*/true);
++    }
+     // The game's own screenshot (WiinxPortMenuScreenshotRequested): the XFB
+     // read back as drawn, before the frame counter and menu go over it. The
+     // queue is waited for here, once - a hitch of a frame or two.
+@@ -1027,6 +1165,9 @@ void copy_tex_now(uint32_t address, uint16_t left, uint16_t top, uint16_t srcWid
+                   uint16_t width, uint16_t height, bool clear, uint32_t format, const uint8_t* vfilter) {
+   Renderer& r = renderer();
+   flush_now();
++  if (r.skip) {
++    return;  // (a frame not drawn: nothing to copy; what reads it is not drawn either)
++  }
+   if (!r.passOpen) {
+     begin_frame();  // a copy of an EFB nothing was drawn into yet: its clear
+   }
+@@ -1138,6 +1279,8 @@ void copy_tex_now(uint32_t address, uint16_t left, uint16_t top, uint16_t srcWid
+ // what was being read. The frame's end lets one frame be in flight at most.
+ constexpr bool kThreaded = true;
+ constexpr bool kDrawDoneWaits = true;
++// frameskip: a frame whose render took longer than this, the game waiting
++constexpr uint64_t kSkipAboveUs = 16000;
+ 
+ namespace {
+ struct Packet {
+@@ -1164,6 +1307,10 @@ struct RenderThread {
+   uint32_t gameWaiting = 0;
+   std::vector<uint8_t> pending;  // (game thread only) bytes not queued yet
+   std::once_flag started;
++  // packets queued, and run to their end: a mark taken when a game arms its
++  // FIFO breakpoint is reached once everything queued before it has run
++  // (WiinxGxRenderReached), the next frame's commands queued since or not
++  std::atomic<uint64_t> pushed{0}, done{0};
+ } g_thread;
+ 
+ void run(Packet& p) {
+@@ -1187,20 +1334,47 @@ void loop() {
+   std::unique_lock<std::mutex> held(g_thread.lock);
+   for (;;) {
+     g_thread.renderWaiting = true;
+-    g_thread.wake.wait(held, [] { return !g_thread.queue.empty(); });
++    if (WiinxPortMenuIdlePresent && WiinxPortMenuIdlePresent()) {
++      // (the game presents nothing while it loads: its splash and loading
++      // bar are presented here, thirty times a second, so the bar moves)
++      if (!g_thread.wake.wait_for(held, std::chrono::milliseconds(33), [] { return !g_thread.queue.empty(); })) {
++        g_thread.renderWaiting = false;
++        held.unlock();
++        present_now(renderer().lastShown);
++        held.lock();
++        continue;
++      }
++    } else {
++      g_thread.wake.wait(held, [] { return !g_thread.queue.empty(); });
++    }
+     g_thread.renderWaiting = false;
+     Packet p = std::move(g_thread.queue.front());
+     g_thread.queue.pop_front();
+     g_thread.busy = true;
+     held.unlock();
++    Renderer& r = renderer();
+     {
+-      const Ticks timed{g_timing.busy};
++      const uint64_t start = armGetSystemTick(), acquired = g_timing.acquire;
+       run(p);
++      const uint64_t spent = armGetSystemTick() - start;
++      g_timing.busy += spent;
++      g_timing.byKind[static_cast<size_t>(p.kind)] += spent;
++      // (the frame's own work: not the wait for a screen image in its present)
++      const uint64_t waited = p.kind == Packet::Kind::EndFrame ? g_timing.acquire - acquired : 0;
++      r.frameBusy += spent > waited ? spent - waited : 0;
+     }
+     held.lock();
+     g_thread.busy = false;
++    g_thread.done.fetch_add(1, std::memory_order_release);
+     if (p.kind == Packet::Kind::EndFrame) {
+       ++g_thread.framesDone;
++      // the next frame drawn or not: not when this one was not, nor unless
++      // it took longer than a 60 Hz frame while the game thread waited for it
++      // (mode 2: every other frame, whatever the load)
++      const uint32_t mode = WiinxPortMenuFrameskip ? WiinxPortMenuFrameskip() : 0u;
++      const bool behind = g_thread.gameWaiting != 0 && ticks_us(r.frameBusy) > kSkipAboveUs;
++      r.skip = mode == 2 ? !r.skip : mode == 1 && !r.skip && behind;
++      r.frameBusy = 0;
+     }
+     // (a frame queues hundreds of packets - one before every display list
+     // called - so the pool is deep enough that the game thread rarely
+@@ -1224,6 +1398,7 @@ void push(Packet&& p) {
+   {
+     std::lock_guard<std::mutex> held(g_thread.lock);
+     g_thread.queue.push_back(std::move(p));
++    g_thread.pushed.fetch_add(1, std::memory_order_relaxed);
+     wake = g_thread.renderWaiting;
+   }
+   // (a render thread not asleep looks at the queue again before it sleeps:
+@@ -1234,7 +1409,23 @@ void push(Packet&& p) {
+ }
+ 
+ // what the game thread wrote since the last packet, as a packet
++// The gather pipe a word at a time, gathered here first: appending each word
++// to the pending vector (an insert, a memmove call) was most of the 4% the
++// game thread spent writing the FIFO (testing run 17).
++struct FifoStage {
++  uint8_t bytes[512];
++  size_t used = 0;
++} g_fifoStage;  // (game thread)
++
++void stage_flush() {
++  if (g_fifoStage.used != 0) {
++    g_thread.pending.insert(g_thread.pending.end(), g_fifoStage.bytes, g_fifoStage.bytes + g_fifoStage.used);
++    g_fifoStage.used = 0;
++  }
++}
++
+ void push_bytes() {
++  stage_flush();
+   if (g_thread.pending.empty()) {
+     return;
+   }
+@@ -1269,6 +1460,20 @@ extern "C" bool WiinxGxRenderIdle() {
+   return g_thread.queue.empty() && !g_thread.busy;
+ }
+ 
++// A FIFO breakpoint the hardware way: reached when the GPU has read up to it,
++// whatever the CPU has written after. Taken after the game's FIFO bytes are
++// queued (submit), the mark is every packet queued so far; reached once those
++// have all run. Waiting for the render thread to be idle instead also waited
++// for the next frame's commands the game had queued meanwhile, so the game
++// and the render thread took turns - each idle a third of a battle (testing
++// run 12).
++extern "C" uint64_t WiinxGxRenderMark() {
++  return kThreaded ? g_thread.pushed.load(std::memory_order_relaxed) : 0;
++}
++extern "C" bool WiinxGxRenderReached(uint64_t mark) {
++  return !kThreaded || g_thread.done.load(std::memory_order_acquire) >= mark;
++}
++
+ namespace {
+ void wait_idle() {
+   std::unique_lock<std::mutex> held(g_thread.lock);
+@@ -1285,8 +1490,24 @@ void write(const uint8_t* data, size_t size) {
+   }
+   g_timing.fifoBytes.store(g_timing.fifoBytes.load(std::memory_order_relaxed) + size, std::memory_order_relaxed);
+   g_timing.fifoWrites.store(g_timing.fifoWrites.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
+-  g_thread.pending.insert(g_thread.pending.end(), data, data + size);
+-  if (g_thread.pending.size() >= kRunBatch) {
++  if (g_fifoStage.used + size > sizeof(g_fifoStage.bytes)) {
++    stage_flush();
++    if (size > sizeof(g_fifoStage.bytes)) {
++      g_thread.pending.insert(g_thread.pending.end(), data, data + size);
++      size = 0;
++    }
++  }
++  uint8_t* out = g_fifoStage.bytes + g_fifoStage.used;
++  switch (size) {
++  case 0: break;
++  case 1: out[0] = data[0]; break;
++  case 2: std::memcpy(out, data, 2); break;
++  case 4: std::memcpy(out, data, 4); break;
++  case 8: std::memcpy(out, data, 8); break;
++  default: std::memcpy(out, data, size); break;
++  }
++  g_fifoStage.used += size;
++  if (g_thread.pending.size() + g_fifoStage.used >= kRunBatch) {
+     push_bytes();
+   }
+ }
+diff --git a/src/platform/os/os_alarm.cpp b/src/platform/os/os_alarm.cpp
+index d23cf9f..75b3fc0 100644
+--- a/src/platform/os/os_alarm.cpp
++++ b/src/platform/os/os_alarm.cpp
+@@ -432,9 +432,27 @@ extern "C" void OS_HLE_ProcessAlarms(int maxToProcess)
+ 
+ extern "C" void OS_HLE_ProcessAlarmsDeferred(int maxToProcess)
+ {
+-    if (maxToProcess <= 0 || !OS_HLE_InterruptsEnabled()) {
++    if (maxToProcess <= 0 || !OS_HLE_InterruptsEnabled() || g_alarmProcessDepth != 0) {
+         return;
+     }
++    // Nothing due, nothing to do: the queue's head (it is kept sorted) read
++    // before the register file is copied for the handlers. Asked at every
++    // safe point and host wait, the copy alone was 4% of a battle's game
++    // thread (testing run 11) for alarms that were almost never due.
++    {
++        const uint32_t queueBase = RuntimeConfig::SDA1_BASE - kAlarmQueueOffsetFromR13;
++        uint32_t head = 0, fireHi = 0, fireLo = 0;
++        if (::Memory::TryRead32(queueBase, head)) {
++            if (head == 0) {
++                return;
++            }
++            if (::Memory::TryRead32(head + kAlarmFireTimeHiOffset, fireHi) &&
++                ::Memory::TryRead32(head + kAlarmFireTimeLoOffset, fireLo) &&
++                ReadSystemTime() < ((static_cast<uint64_t>(fireHi) << 32) | fireLo)) {
++                return;
++            }
++        }
++    }
+ 
+     // Alarm handlers reached from here interrupt an arbitrary translated
+     // function (GX__Begin's timing service, the host frame loop), so they run
+diff --git a/src/platform/os/os_sleep.cpp b/src/platform/os/os_sleep.cpp
+index 448f4f7..ee81aa7 100644
+--- a/src/platform/os/os_sleep.cpp
++++ b/src/platform/os/os_sleep.cpp
+@@ -410,9 +410,13 @@ extern "C" void OSSleepThread_HLE_801aa9b8(CpuContext* ctx)
+     // one of those parks is a message queue, so log the queue each sleeper
+     // waits on to find where the main thread actually went.
+     {
+-        char trace[112];
+-        std::snprintf(trace, sizeof(trace), "[sleep] queue=0x%08X",
+-                      ctx != nullptr ? ctx->gpr[3] : 0u);
++        // (formatted by hand: snprintf here, on every sleep, was a visible
++        // share of a battle's game thread - testing run 12)
++        char trace[] = "[sleep] queue=0x00000000";
++        const uint32_t queue = ctx != nullptr ? ctx->gpr[3] : 0u;
++        for (int i = 0; i < 8; ++i) {
++            trace[sizeof(trace) - 2 - i] = "0123456789ABCDEF"[(queue >> (i * 4)) & 0xF];
++        }
+         SwitchTraceRing(trace);
+     }
+ #endif
+diff --git a/src/platform/system/vi.cpp b/src/platform/system/vi.cpp
+index ddff56d..e2d7a1b 100644
+--- a/src/platform/system/vi.cpp
++++ b/src/platform/system/vi.cpp
+@@ -149,6 +149,12 @@ extern "C" int32_t OS__RestoreInterrupts_801a65d4(int32_t level);
+ std::atomic_bool g_auroraFrameActive{false};
+ std::atomic_bool g_auroraFrameHadWork{false};
+ 
++#if defined(__SWITCH__)
++// (a game native, weak) true to hold a retrace that is `lateUs` overdue: the
++// game has not finished its frame yet (AdvanceDueRetraces)
++extern "C" bool WiinxViHoldRetrace(uint32_t lateUs) __attribute__((weak));
++#endif
++
+ namespace {
+ 
+ using namespace std::chrono_literals;
+@@ -827,7 +833,17 @@ void AdvanceRetrace(CpuContext* ctx, Clock::time_point retraceStamp, bool servic
+     s_inAdvanceRetrace.store(false);
+ }
+ 
+-bool AdvanceDueRetraces(CpuContext* ctx, int maxToProcess, bool serviceAurora)
++#if defined(__SWITCH__)
++// a retrace held for a frame still being made (WiinxViHoldRetrace, below)
++bool s_retraceHeld = false;
++#endif
++
++// `mayHold`: asked from a safe point, the game busy making its frame - the
++// only place a retrace may wait for it (WiinxViHoldRetrace). The idle loop,
++// the game reading VI (VIGetRetraceCount in a waiting loop) and the rescue
++// mean the game is waiting for this very retrace: held there, the two waited
++// on each other until the cap, 40 ms a frame (testing run 16).
++bool AdvanceDueRetraces(CpuContext* ctx, int maxToProcess, bool serviceAurora, bool mayHold = false)
+ {
+     bool advancedAny = false;
+ 
+@@ -858,6 +874,25 @@ bool AdvanceDueRetraces(CpuContext* ctx, int maxToProcess, bool serviceAurora)
+             if (now - target > g_vi.retraceInterval * 4) {
+                 target = now;
+             }
++#if defined(__SWITCH__)
++            // A game may ask for the retrace to wait for the frame it is
++            // still making (WiinxViHoldRetrace, a game native; weak): a frame
++            // a little over 16.7 ms then shows at once instead of at the next
++            // retrace but one - the 30 and 20 fps steps of a double-buffered
++            // XFB. The retrace it then gets is the frame's, and the next is
++            // counted from it.
++            if (mayHold && WiinxViHoldRetrace) {
++                const auto lateUs = std::chrono::duration_cast<std::chrono::microseconds>(now - target).count();
++                if (WiinxViHoldRetrace(static_cast<uint32_t>(lateUs))) {
++                    s_retraceHeld = true;
++                    return advancedAny;
++                }
++            }
++            if (s_retraceHeld) {
++                s_retraceHeld = false;
++                target = now;
++            }
++#endif
+ #if defined(__SWITCH__)
+             g_viRetracesFromDeadline.fetch_add(1, std::memory_order_relaxed);
+             g_viRetraceLatenessUs.fetch_add(
+@@ -977,12 +1012,33 @@ void VI_HLE_ProcessRetracesDeferred(int maxToProcess) {
+     // point regardless, was a tenth of Sengoku Basara 2 Heroes' game thread in
+     // a battle (testing run 10).
+     if (const int64_t due = g_viNextRetraceDueNs.load(std::memory_order_relaxed); due != 0) {
+-        const int64_t now = std::chrono::duration_cast<std::chrono::nanoseconds>(
+-                                Clock::now().time_since_epoch())
+-                                .count();
++        // (the system counter read directly, a visible share of the game
++        // thread through clock_gettime at the rate safe points ask this.
++        // steady_clock on Horizon is that counter plus the RTC's seconds at
++        // start (libnx's clock_gettime), so the two differ by a constant,
++        // taken once: compared without it, every retrace looked a lifetime
++        // away, none was delivered from a safe point, and a game waiting for
++        // one in a loop never left it - build 13 stuck at its splash)
++        const auto counterNs = [] {
++            uint64_t ticks;
++            asm volatile("mrs %0, cntpct_el0" : "=r"(ticks));
++            return static_cast<int64_t>(ticks * 625u / 12u);  // 19.2 MHz
++        };
++        static const int64_t steadyOffset =
++            std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now().time_since_epoch()).count() -
++            counterNs();
++        const int64_t now = counterNs() + steadyOffset;
+         if (now < due) {
+             return;
+         }
++        // Due, but held for the game's frame (WiinxViHoldRetrace): nothing to
++        // copy or lock either. Asked through the full path below, every safe
++        // point while a retrace waited for a frame copied the register file
++        // and took the VI lock - a fifth of the game thread (testing run 15).
++        if (WiinxViHoldRetrace && WiinxViHoldRetrace(static_cast<uint32_t>((now - due) / 1000))) {
++            s_retraceHeld = true;
++            return;
++        }
+     }
+ #endif
+ 
+@@ -998,7 +1054,7 @@ void VI_HLE_ProcessRetracesDeferred(int maxToProcess) {
+     // all recursive Aurora/event work until the native GX call has unwound.
+     OS_HLE_BeginDeferredGuestCallbacks();
+     try {
+-        AdvanceDueRetraces(cpu, maxToProcess, false);
++        AdvanceDueRetraces(cpu, maxToProcess, false, /*mayHold=*/true);
+     } catch (...) {
+         OS_HLE_EndDeferredGuestCallbacks();
+         throw;

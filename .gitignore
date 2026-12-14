@@ -1,0 +1,53 @@
+# Data game tidak pernah di-commit: build dari disc milik sendiri.
+*.iso
+*.rvz
+*.wbfs
+*.wia
+*.gcz
+*.ciso
+*.nkit.*
+*.wad
+
+# Folder kerja lokal: disc hasil ekstrak, Dolphin, staging kartu SD (.nro),
+# salinan kode hasil terjemahan. Semuanya turunan game, jangan pernah di-commit.
+output/
+
+# Hasil ekstrak disc dan hasil terjemahan (turunan kode game)
+disc/
+extracted/
+generated/
+build/
+build-*/
+out/
+cache/
+logs/
+functions.map
+*.dol
+*.rel
+*.afs
+*.nro
+*.nacp
+*.elf
+
+# Ditulis ulang oleh wiinx-translate setiap terjemahan
+native/native_bindings.cpp
+native/wiinx_bindings.cpp
+native/guest_globals.cpp
+
+# Cover art (gambar milik Capcom) dan ikon NRO yang dibuat darinya
+# (tools/make-icon.ps1): dipakai saat build, tidak di-commit.
+cover-art.*
+switch/basara2-nx/icon.jpg
+
+# Log lokal dan salinan dari Switch (crash report, log SaltyNX, binary hbmenu/hbl)
+*.log
+testing_logs/
+
+# Gambar splash (tools/make-splash.ps1: splashscreen.jpg -> splash.rgba di
+# kartu SD): dipakai saat staging, tidak di-commit.
+splashscreen.*
+switch/basara2-nx/splash.rgba
+
+# Font menu (tools/make-menu-font.ps1: glyph font Windows yang dirender): dibuat
+# saat build, tidak di-commit.
+switch/basara2-nx/native/basara2_menu_font.inc
