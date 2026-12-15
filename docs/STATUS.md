@@ -1173,3 +1173,9 @@ NSP forwarder dibuat (2026-12-16, belum diuji di konsol): `output/nsp/Sengoku Ba
 (690 KB: program, control dan meta NCA; hacPack, prod.keys Ryujinx milik pengguna; git-ignored). Forwarder membuka
 `sdmc:/switch/basara2-nx/basara2-nx.nro`. NPDM: address space 39-bit (tipe 3), core mask 0-3. NCA bertanda tangan nol:
 memerlukan sigpatches saat instal (DBI).
+
+NSP forwarder, percobaan 1: force close. Crash report Atmosphere: `0x3F59` (2345-0031 = `LibnxError_InitFail_AM`) di
+`__appInit` NRO game, jadi hbloader SUDAH memuat `sdmc:/switch/basara2-nx/basara2-nx.nro`; `appletInitialize()` gagal
+karena proses bukan Application (Process Flags 0xb7: bit IsApplication 0). Sebab: `application_type` di NPDM = 2
+(nilai `hbl.json` untuk hbloader yang jalan sebagai applet Album; 1 = Application, 2 = Applet). Percobaan 2: `application_type` 1,
+NSP dibuat ulang (`~/nx/nsp`, skrip `p_nsp2.sh`).
