@@ -252,7 +252,7 @@ Patch `patches/libdol-nx/0003-port-menu-hooks-profiler-and-nro-details.patch`
 hanya menambah *hook* lemah di toolkit; menu lengkapnya ada di
 `switch/basara2-nx/native/basara2_portmenu.cpp`.
 
-- **Menu setting**: tahan **L + R + Minus + Plus** bersamaan (buka/tutup; B juga
+- **Menu setting**: tahan **L + R + Minus + Plus** (sejak build 30: **Minus + Plus**) bersamaan (buka/tutup; B juga
   menutup). Game tetap berjalan di belakang tapi tidak menerima tombol. Selama
   L dan R ditahan, Plus/Minus tidak diteruskan ke game supaya game tidak ikut
   pause.
@@ -982,6 +982,38 @@ Log `testing_logs/run23/`.
   100% mengembalikannya ke 20 s.
 - Menu utama: kolom kiri latar dari kertas polos kiri atas (tanpa logo);
   update memakai `releases?per_page=1` (prerelease ikut).
+
+## Uji ke-24 (build ke-29): pertarungan sebagian besar 55-60 fps di clock bawaan
+
+Log `testing_logs/run24/`. Resolusi dinamis stabil (turun sekali, naik lagi
+setelah 20 s). Sepanjang sesi, FPS per laporan: menu dan peta 60, pertarungan
+sebagian besar 55-60, turun ke 35-50 di bagian ramai. Saat turun, thread
+render (core sendiri, CPU) 84-97% sibuk (`RunDraw` 16%, `ConvertVertices` 7%,
+`memmove` 5%, `draw_staged` 5% sampelnya); GPU ringan (17-35 ms per 60 frame).
+Thread game 27% idle di pertarungan. Pemain: lancar dengan OC (GPU 768 MHz),
+kamera terbalik dari yang diharapkan.
+
+## Build ke-30/31 = v0.1.0 (belum diuji; NRO `8ad86e3fc813…`, patch 0005 23 berkas)
+
+- GRAPHIC: Batas FPS 60/30 (30: setiap frame kedua tidak digambar, logika
+  game tetap 60), Clock CPU (Sistem/1224/1581/1785 MHz, bawaan 1785) dan GPU
+  (Sistem/460/614/768 MHz) lewat `clkrst` (pcv sebelum 8.0.0), dikembalikan
+  saat "Sistem"/keluar dan diterapkan ulang setelah dock/undock; Resolusi
+  dinamis On/Off; Upscale Off/Bilinear/Bilinear + Sharpen/FSR 1 Performance/
+  FSR 1 Quality (skala render 2/3 atau 1/2; FSR 1 = shader EASU di present,
+  `dk_gx_renderer_switch.cpp`, kembali ke blit bila shader tidak terkompilasi).
+- CONTROLLER: kamera kiri/kanan dan atas/bawah (stik kanan), bawaan dibalik
+  dari arah game (`WiinxPortMenuStickInvert`, patch 0005).
+- Menu kustom dibuka dengan Minus + Plus (dulu L + R + Minus + Plus); Plus/Minus
+  ditahan 120 ms sebelum sampai ke game, sehingga menekan keduanya tidak
+  mem-pause game, tekan singkat tetap sampai.
+- Menu utama: latar dengan tokoh di kanan dan logo dipindah ke pojok kiri bawah
+  (`tools/make-menu-art.ps1`), tanpa kolom gelap; "Port by Javscode v0.1.0"
+  digambar UI (setengah ukuran font menu) di kiri atas; status update di bawah
+  tombol; petunjuk di kanan bawah.
+- Judul NACP "Sengoku Basara 2: Heroes", versi 0.1.0 (`nro.ini` `title`/
+  `version`, cmake/game patch 0005, `WIINX_GAME_VERSION` untuk menu dan updater);
+  updater menganggap rilis bertag `v0.1.0`/`0.1.0` sama dengan versi berjalan.
 
 ## Risiko yang sudah terlihat
 

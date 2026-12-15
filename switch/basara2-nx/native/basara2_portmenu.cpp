@@ -1,5 +1,5 @@
 // Settings menu for basara2-nx (Sengoku Basara 2 Heroes, RBSJ08), opened and
-// closed by holding L + R + Minus + Plus together.
+// closed by holding Minus + Plus together.
 //
 //   GAME        frame counter or a statistics panel, screenshot, save data
 //               backup and restore (three slots), a 30 s performance profile
@@ -225,7 +225,7 @@ constexpr uint64_t kTargetBits = target_bits();
 constexpr uint64_t kReleaseBits = kTargetBits | HidNpadButton_StickL | HidNpadButton_StickR |
                                   HidNpadButton_LeftSL | HidNpadButton_LeftSR | HidNpadButton_RightSL |
                                   HidNpadButton_RightSR;
-constexpr uint64_t kCombo = HidNpadButton_L | HidNpadButton_R | HidNpadButton_Minus | HidNpadButton_Plus;
+constexpr uint64_t kCombo = HidNpadButton_Minus | HidNpadButton_Plus;  // (L + R + both until build 30)
 
 constexpr TextId kFpsModes[] = {T_Off, T_FpsCounter, T_FpsStats};
 
@@ -243,6 +243,7 @@ struct GraphicChoice {
     int count;
     int defaultValue;
     TextId description[2];
+    bool controller = false;  // on the CONTROLLER tab, not GRAPHIC
 };
 constexpr GraphicChoice kGraphicChoices[] = {
     {"anti_alias", T_AntiAlias, {T_Off, kLiteral}, {nullptr, "FXAA"}, 2, 0, {T_AntiAliasDesc0, T_AntiAliasDesc1}},
@@ -256,6 +257,18 @@ constexpr GraphicChoice kGraphicChoices[] = {
     {"fast_textures", T_TexCheck, {T_Accurate, T_Fast}, {}, 2, 0, {T_TexCheckDesc0, T_TexCheckDesc1}},
     {"frameskip", T_Frameskip, {T_Off, T_Auto}, {}, 2, 1, {T_FrameskipDesc0, T_FrameskipDesc1}},
     {"frame_pacing", T_FramePacing, {T_PacingVsync, T_PacingFast}, {}, 2, 1, {T_FramePacingDesc0, T_FramePacingDesc1}},
+    // (after frame_pacing: no preset touches these)
+    {"fps_cap", T_FpsCap, {kLiteral, kLiteral}, {"60", "30"}, 2, 0, {T_FpsCapDesc0, T_FpsCapDesc1}},
+    {"cpu_clock", T_CpuClock, {T_ClockSystem, kLiteral, kLiteral, kLiteral}, {nullptr, "1224 MHz", "1581 MHz", "1785 MHz"},
+     4, 3, {T_CpuClockDesc0, T_CpuClockDesc1}},
+    {"gpu_clock", T_GpuClock, {T_ClockSystem, kLiteral, kLiteral, kLiteral}, {nullptr, "460 MHz", "614 MHz", "768 MHz"}, 4,
+     0, {T_GpuClockDesc0, T_GpuClockDesc1}},
+    {"camera_x", T_CameraX, {T_CamGame, T_CamInverted}, {}, 2, 1, {T_CameraDesc0, T_CameraDesc1}, true},
+    {"camera_y", T_CameraY, {T_CamGame, T_CamInverted}, {}, 2, 1, {T_CameraDesc0, T_CameraDesc1}, true},
+    {"dynamic_res", T_DynamicRes, {T_On, T_Off}, {}, 2, 0, {T_DynamicResDesc0, T_DynamicResDesc1}},
+    {"upscale", T_Upscale, {T_Off, kLiteral, kLiteral, kLiteral, kLiteral},
+     {nullptr, "Bilinear", "Bilinear + Sharpen", "FSR 1 Performance", "FSR 1 Quality"}, 5, 0,
+     {T_UpscaleDesc0, T_UpscaleDesc1}},
 };
 
 const char* choice_value(const GraphicChoice& choice, int value) {
@@ -271,7 +284,14 @@ enum GraphicIndex : int {
     kGfxTexLod,
     kGfxFastTextures,
     kGfxFrameskip,
-    kGfxFramePacing
+    kGfxFramePacing,
+    kGfxFpsCap,
+    kGfxCpuClock,
+    kGfxGpuClock,
+    kGfxCameraX,
+    kGfxCameraY,
+    kGfxDynamicRes,
+    kGfxUpscale
 };
 
 // The GRAPHIC tab's presets: the two resolutions and every option above up to
@@ -318,10 +338,107 @@ std::atomic<int> g_resolution[2] = {{0}, {0}};
 std::atomic<uint64_t> g_profileUntil{0};  // ms: the profile runs until then
 std::atomic<bool> g_autoProfile{true};
 // (the defaults, as kGraphicChoices has them, until the settings are read)
-std::atomic<int> g_graphic[kGraphicCount] = {{0}, {0}, {0}, {0}, {0}, {0}, {1}, {1}};
+std::atomic<int> g_graphic[kGraphicCount] = {{0}, {0}, {0}, {0}, {0}, {0}, {1}, {1}, {0}, {3}, {0}, {1}, {1}, {0}, {0}};
 std::atomic<bool> g_traceRequested{false};  // a GX trace of the next frame
 std::atomic<uint64_t> g_controllersAt{0};  // ms: the controller screen from then on (0: not asked)
 std::atomic<uint64_t> g_shotAt{0};          // ms: a screenshot of the first frame after it (0: none)
+
+// ---------- the CPU and GPU clocks (GRAPHIC tab)
+//
+// Testing run 24: battles at 55-60 fps at the stock 1020 MHz, down to 35-50
+// where the render thread (a CPU core of its own) is 85-97% busy; the player's
+// overclock made it smooth. The rates are the console's own table (CPU up to
+// its 1785 MHz boost, GPU up to the docked 768 MHz), set through clkrst (pcv
+// before 8.0.0); the rate found is kept and put back for "System", at exit
+// and when the console is docked or undocked (the system sets its own then,
+// and the chosen ones are set again).
+constexpr uint32_t kCpuRates[] = {0, 1224000000u, 1581000000u, 1785000000u};
+constexpr uint32_t kGpuRates[] = {0, 460800000u, 614400000u, 768000000u};
+uint32_t g_clockOriginal[2] = {0, 0};  // CPU, GPU as found
+bool g_clockTouched[2] = {false, false};
+
+bool clock_rate(int which, uint32_t* get, uint32_t set) {
+    Result rc;
+    if (hosversionAtLeast(8, 0, 0)) {
+        rc = clkrstInitialize();
+        if (R_FAILED(rc)) {
+            return false;
+        }
+        ClkrstSession session;
+        rc = clkrstOpenSession(&session, which == 0 ? PcvModuleId_CpuBus : PcvModuleId_GPU, 3);
+        if (R_SUCCEEDED(rc)) {
+            rc = get ? clkrstGetClockRate(&session, get) : clkrstSetClockRate(&session, set);
+            clkrstCloseSession(&session);
+        }
+        clkrstExit();
+    } else {
+        rc = pcvInitialize();
+        if (R_FAILED(rc)) {
+            return false;
+        }
+        const PcvModule module = which == 0 ? PcvModule_CpuBus : PcvModule_GPU;
+        rc = get ? pcvGetClockRate(module, get) : pcvSetClockRate(module, set);
+        pcvExit();
+    }
+    return R_SUCCEEDED(rc);
+}
+
+void apply_clocks() {
+    for (int which = 0; which < 2; ++which) {
+        const int choice = std::clamp(g_graphic[which == 0 ? kGfxCpuClock : kGfxGpuClock].load(std::memory_order_relaxed), 0, 3);
+        const uint32_t want = which == 0 ? kCpuRates[choice] : kGpuRates[choice];
+        const char* name = which == 0 ? "CPU" : "GPU";
+        if (want == 0) {
+            if (g_clockTouched[which]) {
+                clock_rate(which, nullptr, g_clockOriginal[which]);
+                g_clockTouched[which] = false;
+                log_line("%s clock back to the system's %u MHz", name, g_clockOriginal[which] / 1000000u);
+            }
+            continue;
+        }
+        if (!g_clockTouched[which] && !clock_rate(which, &g_clockOriginal[which], 0)) {
+            log_line("%s clock: not readable, left alone", name);
+            continue;
+        }
+        if (clock_rate(which, nullptr, want)) {
+            g_clockTouched[which] = true;
+            log_line("%s clock %u MHz (the system's %u)", name, want / 1000000u, g_clockOriginal[which] / 1000000u);
+        } else {
+            log_line("%s clock: %u MHz refused", name, want / 1000000u);
+        }
+    }
+}
+
+void restore_clocks() {
+    for (int which = 0; which < 2; ++which) {
+        if (g_clockTouched[which]) {
+            clock_rate(which, nullptr, g_clockOriginal[which]);
+            g_clockTouched[which] = false;
+        }
+    }
+}
+
+// docked or undocked: the system's own rates are set again a moment later;
+// the chosen ones over them after that, against the new defaults
+void watch_clocks(uint64_t now) {
+    static int mode = -1;
+    static uint64_t reapplyAt = 0;
+    static uint64_t nextCheck = 0;
+    if (now < nextCheck) {
+        return;
+    }
+    nextCheck = now + 500;
+    const int current = static_cast<int>(appletGetOperationMode());
+    if (mode >= 0 && current != mode) {
+        reapplyAt = now + 1500;
+    }
+    mode = current;
+    if (reapplyAt != 0 && now >= reapplyAt) {
+        reapplyAt = 0;
+        g_clockTouched[0] = g_clockTouched[1] = false;  // (the system's rates are the new originals)
+        apply_clocks();
+    }
+}
 
 constexpr const char* kSettingsPath = WIINX_GAME_PATH("port_settings.ini");
 
@@ -414,7 +531,7 @@ bool save_settings(const Settings& settings) {
         return false;
     }
     std::fprintf(file,
-                 "# Pengaturan menu basara2-nx (tahan L + R + Minus + Plus di dalam game).\n"
+                 "# Pengaturan menu basara2-nx (tahan Minus + Plus di dalam game).\n"
                  "# Hapus file ini untuk kembali ke pengaturan bawaan.\n"
                  "# fps: 0 mati, 1 angka FPS, 2 statistik lengkap\n"
                  "fps = %d\n"
@@ -685,7 +802,9 @@ int items_of(int tab, int* out) {
         out[count++] = kResHandheld;
         out[count++] = kResDocked;
         for (int g = 0; g < kGraphicCount; ++g) {
-            out[count++] = kGraphic0 + g;
+            if (!kGraphicChoices[g].controller) {
+                out[count++] = kGraphic0 + g;
+            }
         }
         out[count++] = kModeNow;
         out[count++] = kEfbNow;
@@ -699,6 +818,11 @@ int items_of(int tab, int* out) {
         }
         out[count++] = kResetBinds;
         out[count++] = kSetupControllers;
+        for (int g = 0; g < kGraphicCount; ++g) {
+            if (kGraphicChoices[g].controller) {
+                out[count++] = kGraphic0 + g;
+            }
+        }
         break;
     }
     return count;
@@ -925,6 +1049,9 @@ void change(int delta) {
         s.graphic[gi] = (s.graphic[gi] + delta + count) % count;
         g_graphic[gi].store(s.graphic[gi], std::memory_order_relaxed);
         g.dirty = true;
+        if (gi == kGfxCpuClock || gi == kGfxGpuClock) {
+            apply_clocks();
+        }
         return;
     }
     switch (id) {
@@ -1108,6 +1235,7 @@ void activate(uint64_t now) {
                 save_settings(g.settings);
             }
             log_line("exit chosen in the menu");
+            restore_clocks();
             RuntimeLeave(false);
         }
         break;
@@ -1211,11 +1339,12 @@ void start() {
     for (int gi = 0; gi < kGraphicCount; ++gi) {
         g_graphic[gi].store(g.settings.graphic[gi], std::memory_order_relaxed);
     }
+    apply_clocks();
     // The Capture button: allowed for this title whatever the NRO's host
     // application says ("Unable to take a capture now" otherwise).
     const Result rc = appletSetScreenShotPermission(AppletScreenShotPermission_Enable);
     g_shotPermissionRc = rc;
-    log_line("ready (L+R+Minus+Plus); screenshots allowed: rc 0x%X, applet type %d", static_cast<unsigned>(rc),
+    log_line("ready (Minus+Plus); screenshots allowed: rc 0x%X, applet type %d", static_cast<unsigned>(rc),
              static_cast<int>(appletGetAppletType()));
 }
 
@@ -1575,6 +1704,62 @@ bool g_loadingProfileRunning = false;
 
 // Game thread, each pad: the player's own layout, and Plus/Minus kept from the
 // game while L and R are both held (the way into the menu).
+// Plus and Minus, the menu's buttons, kept from the game for a moment: held
+// together they open the menu, and the game must not see the first one
+// pressed (Plus is its pause). One held alone reaches the game after
+// kHoldBackMs; a tap shorter than that, once it is let go.
+constexpr uint64_t kHoldBackMs = 120;
+struct HoldBack {
+    uint64_t since = 0, pulseUntil = 0;
+    bool passing = false, combo = false;
+};
+HoldBack g_holdBack[8][2];
+
+uint64_t hold_back(int player, uint64_t raw, uint64_t out) {
+    if (player < 0 || player >= 8) {
+        return out;
+    }
+    const uint64_t now = now_ms();
+    const uint64_t pair = HidNpadButton_Plus | HidNpadButton_Minus;
+    const bool both = (raw & pair) == pair;
+    const uint64_t bits[2] = {HidNpadButton_Plus, HidNpadButton_Minus};
+    for (int i = 0; i < 2; ++i) {
+        HoldBack& h = g_holdBack[player][i];
+        if (both) {
+            h.combo = true;
+        }
+        if (raw & bits[i]) {
+            if (h.since == 0) {
+                h.since = now;
+                h.passing = false;
+            }
+            if (!h.combo && !h.passing && now - h.since >= kHoldBackMs) {
+                h.passing = true;
+            }
+            if (!h.passing) {
+                out &= ~bits[i];
+            }
+            continue;
+        }
+        if (h.since != 0) {
+            if (!h.combo && !h.passing) {
+                h.pulseUntil = now + 60;  // (a quick tap: the game gets it now)
+            }
+            h.since = 0;
+            h.passing = false;
+        }
+        if ((raw & pair) == 0) {
+            h.combo = false;
+        }
+        if (now < h.pulseUntil) {
+            out |= bits[i];
+        } else {
+            out &= ~bits[i];
+        }
+    }
+    return out;
+}
+
 extern "C" uint64_t WiinxPortMenuRemap(int player, uint64_t held) {
     (void)player;
     start();
@@ -1585,10 +1770,7 @@ extern "C" uint64_t WiinxPortMenuRemap(int player, uint64_t held) {
             out |= kTargets[t].bit;
         }
     }
-    if ((held & HidNpadButton_L) && (held & HidNpadButton_R)) {
-        out &= ~static_cast<uint64_t>(HidNpadButton_Plus | HidNpadButton_Minus);
-    }
-    return out;
+    return hold_back(player, held, out);
 }
 
 // Game thread, once a read, every pad's buttons as pressed: true while the game
@@ -1597,6 +1779,7 @@ extern "C" bool WiinxPortMenuInput(uint64_t held) {
     start();
     const uint64_t now = now_ms();
     retry_screenshot_permission(now);
+    watch_clocks(now);
     const bool combo = (held & kCombo) == kCombo;
     const bool comboPressed = combo && !g.comboHeld;
     g.comboHeld = combo;
@@ -1656,6 +1839,10 @@ uint64_t g_dynamicRaisedAt = 0;
 void UpdateDynamicResolution(uint32_t gpuWaitUsPerPresent) {
     const uint64_t now = now_ms();
     int step = g_dynamicStep.load(std::memory_order_relaxed);
+    if (g_graphic[kGfxDynamicRes].load(std::memory_order_relaxed) == 1) {  // (off in the GRAPHIC tab)
+        gpuWaitUsPerPresent = 0;
+        g_dynamicHoldMs = 0;
+    }
     const int last = static_cast<int>(sizeof(kDynamicSteps) / sizeof(kDynamicSteps[0])) - 1;
     if (step == 0 && g_dynamicChangedAt != 0 && now - g_dynamicChangedAt > 60000) {
         g_dynamicHoldMs = 20000;
@@ -1688,15 +1875,20 @@ extern "C" bool WiinxPortMenuEfbSize(uint32_t screenWidth, uint32_t screenHeight
     const int mode = screenHeight >= 1080 ? 1 : 0;
     const Resolution& r = kResolutions[std::clamp(g_resolution[mode].load(std::memory_order_relaxed), 0,
                                                   kResolutionCount - 1)];
-    const int percent = kDynamicSteps[g_dynamicStep.load(std::memory_order_relaxed)];
+    // Upscale (GRAPHIC tab): the frame drawn smaller and enlarged at present
+    // - two thirds for Bilinear, Bilinear + Sharpen and FSR 1 Quality, a half
+    // for FSR 1 Performance - times the dynamic resolution's share.
+    constexpr int kUpscalePercent[] = {100, 67, 67, 50, 67};
+    const int upscale = kUpscalePercent[std::clamp(g_graphic[kGfxUpscale].load(std::memory_order_relaxed), 0, 4)];
+    const int percent = kDynamicSteps[g_dynamicStep.load(std::memory_order_relaxed)] * upscale / 100;
     if (r.width == 0 && percent == 100) {
         return false;
     }
     const uint32_t baseWidth = r.width != 0 ? r.width : screenWidth;
     const uint32_t baseHeight = r.height != 0 ? r.height : screenHeight;
-    // (even sizes, never under the Wii's own 640x480)
+    // (even sizes, never under 640x360)
     *width = std::max<uint32_t>(640, (baseWidth * static_cast<uint32_t>(percent) / 100) & ~1u);
-    *height = std::max<uint32_t>(480, (baseHeight * static_cast<uint32_t>(percent) / 100) & ~1u);
+    *height = std::max<uint32_t>(360, (baseHeight * static_cast<uint32_t>(percent) / 100) & ~1u);
     return true;
 }
 
@@ -1807,7 +1999,20 @@ extern "C" void Basara2RequestProfile(const char* why) {
 extern "C" bool Basara2FramePacingFast() { return g_graphic[kGfxFramePacing].load(std::memory_order_relaxed) == 1; }
 
 extern "C" uint32_t WiinxPortMenuFrameskip() {
+    // (a 30 fps cap: every other frame left undrawn, the game's own 60 kept -
+    // no slow motion, half the render thread's and the GPU's work)
+    if (g_graphic[kGfxFpsCap].load(std::memory_order_relaxed) == 1) {
+        return 2;
+    }
     return static_cast<uint32_t>(g_graphic[kGfxFrameskip].load(std::memory_order_relaxed));
+}
+
+// native_input_switch.cpp (patch 0005), game thread: the right stick's axes
+// to turn round (bit 0 X, bit 1 Y) - the camera, the other way from the game's
+// own by default (the player's: the camera follows the stick).
+extern "C" uint32_t WiinxPortMenuStickInvert() {
+    return (g_graphic[kGfxCameraX].load(std::memory_order_relaxed) == 1 ? 1u : 0u) |
+           (g_graphic[kGfxCameraY].load(std::memory_order_relaxed) == 1 ? 2u : 0u);
 }
 
 // dk_gx_renderer_switch.cpp (patch 0005), render thread, for each sampler and
@@ -1816,8 +2021,13 @@ extern "C" uint32_t WiinxPortMenuFrameskip() {
 // sharpening).
 extern "C" uint32_t WiinxPortMenuGraphicsOptions() {
     const auto get = [](int gi) { return static_cast<uint32_t>(g_graphic[gi].load(std::memory_order_relaxed)); };
+    // (Upscale's "Bilinear + Sharpen": the sharpening pass at least at its low
+    // setting; FSR 1: bit 12, its EASU upscaler at present instead)
+    const uint32_t upscale = get(kGfxUpscale);
+    const uint32_t sharpen = upscale == 2 ? std::max<uint32_t>(get(kGfxSharpen), 1u) : get(kGfxSharpen);
+    const uint32_t fsr = upscale == 3 || upscale == 4 ? 1u : 0u;
     return (get(kGfxTexFilter) & 3u) | (get(kGfxAniso) & 7u) << 2 | (get(kGfxTexLod) & 7u) << 5 |
-           (get(kGfxFastTextures) & 1u) << 8 | (get(kGfxAntiAlias) & 1u) << 9 | (get(kGfxSharpen) & 3u) << 10;
+           (get(kGfxFastTextures) & 1u) << 8 | (get(kGfxAntiAlias) & 1u) << 9 | (sharpen & 3u) << 10 | fsr << 12;
 }
 
 extern "C" bool WiinxPortMenuScreenshotRequested() {
@@ -1969,11 +2179,15 @@ namespace {
 constexpr int kScreenW = 1280, kScreenH = 720;
 constexpr int kStartItems = 4;
 constexpr TextId kStartTexts[kStartItems] = {T_MainStart, T_MainSettings, T_MainUpdate, T_MainExit};
-constexpr int kColumnW = 360;  // the darkened column on the left
-constexpr int kItemX = 36, kItemW = 288, kItemH = 64, kItemGap = 20, kItemTop = 220;
+constexpr int kItemX = 36, kItemW = 288, kItemH = 64, kItemGap = 20, kItemTop = 120;  // (above the logo)
+
+#ifndef WIINX_GAME_VERSION
+#define WIINX_GAME_VERSION "0.1.0"
+#endif
 constexpr int kPanelX = (kScreenW - static_cast<int>(kMenuWidth)) / 2 + 60, kPanelY = 60;  // the settings
 
-// the picture, or a plain gradient without it; the column already darkened
+// the picture (its own brightness: testing run 24 found the darkened column too
+// dark), or a plain gradient without it
 std::vector<uint32_t> start_menu_art() {
     std::vector<uint32_t> art(static_cast<size_t>(kScreenW) * kScreenH);
     bool loaded = false;
@@ -1985,14 +2199,6 @@ std::vector<uint32_t> start_menu_art() {
         for (int y = 0; y < kScreenH; ++y) {
             const uint32_t v = static_cast<uint32_t>(40 + y * 40 / kScreenH);
             std::fill(art.begin() + y * kScreenW, art.begin() + (y + 1) * kScreenW, rgb(v, v / 2 + 10, v / 2));
-        }
-    }
-    for (int y = 0; y < kScreenH; ++y) {
-        for (int x = 0; x < kColumnW; ++x) {
-            // (fading out over its last 60 pixels)
-            const uint32_t alpha = x < kColumnW - 60 ? 170 : static_cast<uint32_t>(170 * (kColumnW - x) / 60);
-            uint32_t& p = art[static_cast<size_t>(y) * kScreenW + x];
-            p = blend(p, rgb(8, 9, 14), alpha);
         }
     }
     return art;
@@ -2078,6 +2284,43 @@ std::string start_menu_update_line(uint32_t* color) {
     }
 }
 
+void dim_rect(uint32_t* screen, int x0, int y0, int w, int h, uint32_t alpha) {
+    for (int y = std::max(y0, 0); y < std::min(y0 + h, kScreenH); ++y) {
+        for (int x = std::max(x0, 0); x < std::min(x0 + w, kScreenW); ++x) {
+            uint32_t& p = screen[static_cast<size_t>(y) * kScreenW + x];
+            p = blend(p, rgb(8, 9, 14), alpha);
+        }
+    }
+}
+
+// text at half the menu font's size: each glyph's alpha averaged over 2x2
+void text_half(Canvas& c, int x, int y, const char* s, uint32_t color) {
+    while (*s) {
+        const uint32_t codepoint = next_codepoint(s);
+        const MenuGlyph* g = glyph_of(codepoint);
+        if (!g) {
+            g = glyph_of('?');
+        }
+        if (!g) {
+            x += 4 * kU;
+            continue;
+        }
+        for (int gy = 0; gy + 1 < kMenuFontHeight; gy += 2) {
+            const uint8_t* row0 = kMenuGlyphAlpha + g->offset + gy * g->width;
+            const uint8_t* row1 = row0 + g->width;
+            for (int gx = 0; gx + 1 < g->width; gx += 2) {
+                const uint32_t a = (row0[gx] + row0[gx + 1] + row1[gx] + row1[gx + 1]) / 4;
+                const int px = x + gx / 2, py = y + gy / 2;
+                if (a != 0 && px >= 0 && px < c.width && py >= 0 && py < c.height) {
+                    uint32_t& pixel = c.pixels[py * c.width + px];
+                    pixel = blend(pixel, color, a);
+                }
+            }
+        }
+        x += (g->advance + 1) / 2;
+    }
+}
+
 void draw_start_menu(uint32_t* screen, const std::vector<uint32_t>& art, int selected, bool settings,
                      const std::string& note, uint32_t noteColor) {
     std::memcpy(screen, art.data(), art.size() * 4);
@@ -2090,6 +2333,9 @@ void draw_start_menu(uint32_t* screen, const std::vector<uint32_t>& art, int sel
         const char* label = T(kStartTexts[i]);
         c.text(kItemX + 24, top + (kItemH - kMenuFontHeight) / 2, label, on ? kWhite : kDim);
     }
+    // who ported it and which version, small, top left (drawn here, not in the
+    // picture)
+    text_half(c, 16, 10, (std::string(T(T_PortBy)) + WIINX_GAME_VERSION).c_str(), rgb(40, 40, 48));
     uint32_t updateColor = kWhite;
     std::string line = start_menu_update_line(&updateColor);
     if (!note.empty()) {
@@ -2097,23 +2343,17 @@ void draw_start_menu(uint32_t* screen, const std::vector<uint32_t>& art, int sel
         updateColor = noteColor;
     }
     if (!line.empty()) {
-        for (int y = 0; y < 44; ++y) {
-            for (int x = 0; x < kScreenW; ++x) {
-                uint32_t& p = screen[static_cast<size_t>(y) * kScreenW + x];
-                p = blend(p, rgb(8, 9, 14), 200);
-            }
-        }
-        c.text(24, (44 - kMenuFontHeight) / 2, line.c_str(), updateColor);
+        // (under the buttons, on a dark band)
+        const int top = kItemTop + kStartItems * (kItemH + kItemGap) + 4;
+        const int width = std::min(text_width(line.c_str()) + 32, kScreenW - kItemX);
+        dim_rect(screen, kItemX - 12, top, width, 40, 200);
+        c.text(kItemX + 4, top + (40 - kMenuFontHeight) / 2, line.c_str(), updateColor);
     }
-    // the hint along the bottom
-    for (int y = kScreenH - 40; y < kScreenH; ++y) {
-        for (int x = 0; x < kScreenW; ++x) {
-            uint32_t& p = screen[static_cast<size_t>(y) * kScreenW + x];
-            p = blend(p, rgb(8, 9, 14), 200);
-        }
-    }
+    // the hint, bottom right (the logo is bottom left)
     const char* hint = T(settings ? T_SettingsHint : T_MainHint);
-    c.text(24, kScreenH - 40 + (40 - kMenuFontHeight) / 2, hint, kDim);
+    const int hintW = text_width(hint) + 32;
+    dim_rect(screen, kScreenW - hintW, kScreenH - 40, hintW, 40, 170);
+    c.text(kScreenW - hintW + 16, kScreenH - 40 + (40 - kMenuFontHeight) / 2, hint, kDim);
     if (settings) {
         View v;
         {
@@ -2255,6 +2495,9 @@ extern "C" int WiinxBootMenu() {
         g.dirty = !save_settings(g.settings);
     }
     log_line("start menu: %s", result == 0 ? "start" : "exit");
+    if (result != 0) {
+        restore_clocks();
+    }
     Basara2SplashRestartClock();
     return result;
 }

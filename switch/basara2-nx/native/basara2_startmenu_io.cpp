@@ -34,6 +34,10 @@
 
 void SwitchBootLogExternal(const char* text) noexcept;
 
+#ifndef WIINX_GAME_VERSION
+#define WIINX_GAME_VERSION "0.1.0"  // (nro.ini's version, from cmake/game)
+#endif
+
 namespace basara2_startmenu {
 
 void Log(const std::string& text) { SwitchBootLogExternal(("[start] " + text).c_str()); }
@@ -375,7 +379,10 @@ void UpdateRun() {
         finish();
         return;
     }
-    if (!installed.empty() && installed == tag) {
+    // the running NRO's own version against the tag ("v0.1.0" or "0.1.0"),
+    // or the release last installed here
+    const std::string bare = !tag.empty() && (tag[0] == 'v' || tag[0] == 'V') ? tag.substr(1) : tag;
+    if ((!installed.empty() && installed == tag) || (installed.empty() && bare == WIINX_GAME_VERSION)) {
         SetState(2, tag);
         finish();
         return;

@@ -124,19 +124,10 @@ stik, D-pad (A untuk memilih) atau sentuh layar.
   token =
   ```
 
-  NRO berisi kode game hasil terjemahan, jadi jangan diunggah ke rilis
-  publik: simpan di repo **privat** sendiri dan isi `token`. Contoh pakai
-  repo privat `aryajf/basara2-nx-builds` (rilis `build-N` dengan aset
-  `basara2-nx.nro`):
-
-  ```ini
-  repo = aryajf/basara2-nx-builds
-  asset = basara2-nx.nro
-  token = github_pat_...   # fine-grained, hanya repo itu, izin Contents: read
-  ```
-
-  Setelah build baru, unggah NRO-nya sebagai rilis baru di repo privat itu
-  (tag yang berbeda dari yang terpasang, supaya menu update mengenalinya).
+  Bawaan `repo = aryajf/basara-2-nx` (repo ini), aset `basara2-nx.nro`, tag
+  rilis berupa versi (`v0.1.0`; sama dengan versi NRO yang jalan = sudah
+  terbaru). NRO berisi kode game hasil terjemahan: hanya boleh dilampirkan ke
+  rilis bila repo itu privat (lalu isi `token`, izin Contents: read saja).
 - Latar: `tools\make-menu-art.ps1` mengubah `main-menu.jpg` (root repo) menjadi
   `switch/basara2-nx/main-menu.rgba`; musik: `main-menu.mp3` (root repo).
   Keduanya disalin `build-basara.sh --stage` ke folder game dan tidak
@@ -144,7 +135,7 @@ stik, D-pad (A untuk memilih) atau sentuh layar.
 
 ## Menu setting di dalam game
 
-Tahan **L + R + Minus + Plus** bersamaan untuk membuka atau menutup menu (B juga
+Tahan **Minus + Plus** bersamaan untuk membuka atau menutup menu (B juga
 menutup). Game tetap berjalan di belakang tapi tidak menerima tombol selama
 menu terbuka. Tab dipindah dengan L/R, pilihan dengan atas/bawah, nilai dengan
 kiri/kanan, dan A untuk menjalankan.
