@@ -365,75 +365,15 @@ constexpr uint32_t kGpuRates[] = {0, 384000000u, 460800000u, 614400000u, 7680000
 uint32_t g_clockOriginal[2] = {0, 0};  // CPU, GPU as found
 bool g_clockTouched[2] = {false, false};
 
-// A clock manager (sys-clk, Horizon OC) keeps its own targets and sets them
-// back within a second of anything set behind its back (testing run 27: the
-// GPU asked for 460 MHz showed as stock in Horizon OC, the battle GPU-bound at
-// 14 ms a frame). Its IPC takes an override it then holds: "sysclk" (cmd 8,
-// module 0 CPU 1 GPU, Hz; 0 clears), also tried under the fork's own name.
-// Not there: clkrst/pcv direct, as before.
-bool sysclk_override(int which, uint32_t hz) {
-    // Run on a thread of its own and waited for two seconds: the first try
-    // (build 34) asked the service from the game thread at start and never came
-    // back - a black screen (testing run 28). One that does not answer, or is
-    // not there, is given up for the run.
-    static std::atomic<int> state{0};  // 0 untried, 1 connected, 2 unusable
-    if (state.load() == 2) {
-        return false;
-    }
-    struct Task {
-        std::mutex lock;
-        std::condition_variable done;
-        bool finished = false, ok = false, connected = false;
-    };
-    auto task = std::make_shared<Task>();
-    const bool wasConnected = state.load() == 1;
-    new std::thread([task, which, hz, wasConnected] {  // (kept: libnx has no detach)
-        static Service service;
-        static bool connected = false;
-        bool ok = false;
-        if (!connected && !wasConnected) {
-            for (const char* name : {"sysclk", "hocclk"}) {
-                if (R_SUCCEEDED(smGetService(&service, name))) {
-                    connected = true;
-                    log_line("clock manager service '%s' found: overrides go through it", name);
-                    break;
-                }
-            }
-        }
-        if (connected) {
-            struct {
-                uint32_t module, hz;
-            } args = {static_cast<uint32_t>(which), hz};
-            const Result rc = serviceDispatchIn(&service, 8, args);
-            ok = R_SUCCEEDED(rc);
-            if (!ok) {
-                log_line("clock manager: override refused (rc 0x%X)", static_cast<unsigned>(rc));
-            }
-        }
-        std::lock_guard<std::mutex> held(task->lock);
-        task->finished = true;
-        task->ok = ok;
-        task->connected = connected;
-        task->done.notify_all();
-    });
-    std::unique_lock<std::mutex> held(task->lock);
-    if (!task->done.wait_for(held, std::chrono::seconds(2), [&] { return task->finished; })) {
-        state.store(2);
-        log_line("clock manager did not answer in 2 s: not used");
-        return false;
-    }
-    if (!task->connected) {
-        state.store(2);  // (nothing of the kind installed)
-        return false;
-    }
-    state.store(task->ok ? 1 : 2);
-    return task->ok;
-}
-
+// (A clock manager - sys-clk, Horizon OC - keeps its own targets and sets them
+// back within seconds of anything set behind its back: testing run 27, the GPU
+// asked for 460 MHz shown as stock there. Asking its IPC service for an
+// override from here was tried in builds 34-36 and hung the boot: smGetService
+// on a name that is not there never returned, and held libnx's sm session so
+// that the clkrst call after it waited too - a black screen, runs 28 and 29.
+// Not to be tried again without a service known to be registered. Set the
+// per-game clocks in the manager's own profile.)
 bool clock_rate(int which, uint32_t* get, uint32_t set) {
-    if (!get && sysclk_override(which, set)) {
-        return true;  // (held by the clock manager)
-    }
     Result rc;
     if (hosversionAtLeast(8, 0, 0)) {
         rc = clkrstInitialize();
@@ -462,9 +402,7 @@ bool clock_rate(int which, uint32_t* get, uint32_t set) {
 // the system's own again: the clock manager's override cleared, or the rate
 // found put back directly
 void release_clock(int which) {
-    if (!sysclk_override(which, 0)) {
-        clock_rate(which, nullptr, g_clockOriginal[which]);
-    }
+    clock_rate(which, nullptr, g_clockOriginal[which]);
 }
 
 void apply_clocks() {

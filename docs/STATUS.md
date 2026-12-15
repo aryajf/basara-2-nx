@@ -1,4 +1,4 @@
-# Status port basara2-nx
+﻿# Status port basara2-nx
 
 Terakhir diperbarui: 12 Desember 2026.
 
@@ -48,7 +48,7 @@ Dua masalah ditemukan dan diperbaiki di jalan:
   disimpan ke `cache/shaders.pack`.
 - Waktu build penuh di laptop ini (Ryzen 5 3550H, WSL 7,6 GB RAM): sekitar
   45 menit untuk 338 langkah. 72 shard terjemahan memakan sebagian besar waktu
-  (±0,6–0,8 GB RAM per job; `--jobs 6` aman). Build ulang tanpa perubahan
+  (Â±0,6â€“0,8 GB RAM per job; `--jobs 6` aman). Build ulang tanpa perubahan
   selesai dalam hitungan detik.
 - Folder siap-salin ke kartu SD: `output\sdmc\wii-nx\` berisi `.nro`,
   `system/dsp_coef.bin`, dan `games/basara2-nx/disc` (junction ke
@@ -77,13 +77,13 @@ libdol-nx belum punya build PC). Cara uji pertama:
 
 ## Uji pertama di Switch (12 Desember 2026): crash sebelum kode game
 
-Switch OLED, Atmosphère + HOME menu kustom CardsNX/HomeNX. Rantai launch:
-hbloader (title override `01004C4F46000000`) → HomeNX-Loader → `sdmc:/switch/basara2-nx.nro`.
+Switch OLED, AtmosphÃ¨re + HOME menu kustom CardsNX/HomeNX. Rantai launch:
+hbloader (title override `01004C4F46000000`) â†’ HomeNX-Loader â†’ `sdmc:/switch/basara2-nx.nro`.
 
 - Gejala: langsung *force close*. `boot.log` kosong, `console.log` 4 baris.
-- Laporan Atmosphère `01796899179_01004c4f46000000.log`: **Data Abort** di
-  `memset`, dipanggil dari `RuntimeMain → consoleInit → framebufferCreate →
-  nvInitialize → tmemCreate` (libnx). Alamat yang gagal `0x5f2bf3000` adalah
+- Laporan AtmosphÃ¨re `01796899179_01004c4f46000000.log`: **Data Abort** di
+  `memset`, dipanggil dari `RuntimeMain â†’ consoleInit â†’ framebufferCreate â†’
+  nvInitialize â†’ tmemCreate` (libnx). Alamat yang gagal `0x5f2bf3000` adalah
   byte pertama blok 8 MiB yang baru saja dikembalikan `memalign`. Artinya
   allocator membagikan heap yang tidak ter-map RW. Kode game belum berjalan
   sama sekali.
@@ -128,7 +128,7 @@ dipakai. Pemeriksaan diulang sebelum dan sesudah `consoleInit` (termasuk uji
   deko3d siap (554 ms), **`invoking guest entry point` (596 ms)**. Kode Basara
   hasil terjemahan mulai berjalan.
 - `crash_access_violation.txt`: `addr=0xCD000034 reason=MMIO write blocked (non-GPU)`,
-  dipanggil dari `0x8035FFAC` ← `OSInit` (`0x8035A658`) ← `__start`.
+  dipanggil dari `0x8035FFAC` â† `OSInit` (`0x8035A658`) â† `__start`.
   `0xCD000034` = `HW_PPCIRQMASK` (Hollywood). `0x8035FFAC` adalah
   `__OSInterruptInit`: menulis `0xF0` ke mask PI dan `0x40000000` ke
   `HW_PPCIRQMASK`.
@@ -236,13 +236,13 @@ dipakai. Pemeriksaan diulang sebelum dan sesudah `consoleInit` (termasuk uji
   HOME. Akibatnya baris statistik renderer (`gx-native: ...` tiap 60 frame)
   tidak pernah terbaca.
 - Analisis statis tekstur: game memakai tekstur CI biasa
-  (`GXInitTlutObj` → `GXLoadTlut` → `GXInitTexObjCI` → `GXLoadTexObj`), tidak
+  (`GXInitTlutObj` â†’ `GXLoadTlut` â†’ `GXInitTexObjCI` â†’ `GXLoadTexObj`), tidak
   memakai preload TMEM maupun `GXSetZTexture`. Render-to-texture (`GXCopyTex`)
   dipakai dua fungsi efek besar (`0x800A9F84`, `0x800AA8F8`, lewat tabel di
   `0x80018CBC`). Renderer menggambar tekstur yang gagal dibaca (format tidak
   dikenal, palet belum dimuat, data di luar memori) sebagai **tekstur putih**,
   yang cocok dengan gejala "tekstur hilang", tapi belum terbukti.
-- Bayangan: tidak ada string "shadow"/影 di DOL, dan 14 pemanggilan langsung
+- Bayangan: tidak ada string "shadow"/å½± di DOL, dan 14 pemanggilan langsung
   `GXSetBlendMode` tidak ada yang memakai mode subtract. Bayangan diatur lewat
   sistem material engine; perlu tangkapan layar dan log untuk menemukannya.
 
@@ -282,9 +282,9 @@ hanya menambah *hook* lemah di toolkit; menu lengkapnya ada di
   game ditutup lewat HOME. Tekstur yang gagal dibaca dicatat sebagai
   `gx-texfail` (48 pertama).
 - **Ikon dan pembuat NRO**: ikon 256x256 dari `cover-art.jpg`
-  (`tools/make-icon.ps1` → `switch/basara2-nx/icon.jpg`), author "Javscode"
+  (`tools/make-icon.ps1` â†’ `switch/basara2-nx/icon.jpg`), author "Javscode"
   dari `switch/basara2-nx/nro.ini`. Gambar cover tidak di-commit.
-- NRO ini (110.131.880 byte, SHA-256 `78990807fca1…`) disalin ke kartu SD pada
+- NRO ini (110.131.880 byte, SHA-256 `78990807fca1â€¦`) disalin ke kartu SD pada
   12 Desember 2026 atas izin pengguna: mula-mula hanya ke
   `wii-nx/games/basara2-nx/` (22:39), padahal homebrew menu menjalankan
   `sdmc:/switch/basara2-nx.nro`, sehingga pengguna masih melihat build lama
@@ -316,8 +316,8 @@ Log `testing_logs/run8/` (boot.log kini lengkap, 98 detik, berkat fsync).
   `gx-texfail` dan tidak ada draw yang ditolak saat gameplay. Draw karakter
   diproses tapi tidak terlihat. Penyebabnya belum diketahui; perlu trace GX
   satu frame pertarungan.
-- **Performa pertarungan** (statistik renderer tiap 60 frame): sekitar 20–26
-  fps, 5.000–7.000 draw GX per frame (~420 draw GPU setelah digabung, ~440
+- **Performa pertarungan** (statistik renderer tiap 60 frame): sekitar 20â€“26
+  fps, 5.000â€“7.000 draw GX per frame (~420 draw GPU setelah digabung, ~440
   display list, 200 KB data display list per frame). Thread render sibuk
   ~98% (dekode perintah ~16 ms, kirim draw ~7,5 ms, sisanya ~14 ms per
   frame); thread game ~30 ms per frame di luar waktu menunggu. Untuk 60 fps
@@ -330,15 +330,15 @@ Log `testing_logs/run8/` (boot.log kini lengkap, 98 detik, berkat fsync).
 - `globals.json`: `nand.s_homeDir`, `nand.s_currentDir` (perbaikan save).
   `tools/build-basara.sh` sekarang membuat ulang `native/guest_globals.cpp`
   dengan `wiinx-make-globals` saat `--skip-translate`.
-- Screenshot sendiri: **ZL + ZR + Minus** atau menu GAME → Ambil screenshot.
+- Screenshot sendiri: **ZL + ZR + Minus** atau menu GAME â†’ Ambil screenshot.
   XFB dibaca balik dari GPU dan disimpan sebagai BMP di
   `games/basara2-nx/screenshots/`, dengan notifikasi kecil di layar.
-- Diagnosis otomatis: saat pertarungan pertama (≥2.500 draw per frame selama
+- Diagnosis otomatis: saat pertarungan pertama (â‰¥2.500 draw per frame selama
   ~10 detik), profiler 30 detik dan satu trace GX berjalan sendiri (bisa
   dimatikan di menu). Trace GX kini juga mencatat posisi vertex setelah
   matriks posisinya, untuk melihat apakah model karakter jatuh ke posisi
   tak wajar.
-- NRO: SHA-256 `1f105bce775e…`, simbol di `output/builds/1f105bce775e/`.
+- NRO: SHA-256 `1f105bce775eâ€¦`, simbol di `output/builds/1f105bce775e/`.
 
 ## Uji kesembilan: karakter gepeng terpecahkan, profil pertama dari Switch
 
@@ -362,7 +362,7 @@ jalan); profil dan trace dari jalan pertama utuh di `testing_logs/run9/`.
   Perbaikan (patch 0004, translator): analisis mundur "permintaan pasangan";
   di titik gabung register tetap berpasangan bila ada pendahulu yang
   berpasangan dan register itu dibaca sebagai pasangan sebelum ditulis ulang.
-  Jalur skalar dilebarkan (x → (x, x)). Test translator diperbarui
+  Jalur skalar dilebarkan (x â†’ (x, x)). Test translator diperbarui
   (`MixedScalarAndPairedPredecessors...`) dan ditambah test pola loop
   skinning; enam kegagalan lain sudah ada sebelumnya (butuh proyek MKW).
 - **Profil pertempuran** (`pcsamples.bin`, 22 detik, `tools/analysis/pcprof.py
@@ -399,10 +399,10 @@ jalan); profil dan trace dari jalan pertama utuh di `testing_logs/run9/`.
 - Log/panel statistik: waktu thread render menunggu gambar layar (display)
   dan menunggu GPU di akhir frame, per frame - untuk layar loading.
 - Menu: pintas ZL + ZR + Minus dihapus.
-- NRO: 111.917.736 byte, SHA-256 `846bf97feed6…`, simbol di
+- NRO: 111.917.736 byte, SHA-256 `846bf97feed6â€¦`, simbol di
   `output/builds/846bf97feed6/`. Diverifikasi: kode `func_801657C4` hasil
   terjemah ulang memakai pasangan matriks utuh; loop idle scheduler dan
-  `GuestSafePoint` memanggil `WiinxGuestInterruptPoll`. Patch 0001–0004
+  `GuestSafePoint` memanggil `WiinxGuestInterruptPoll`. Patch 0001â€“0004
   terpasang bersih di commit yang dipin dan menghasilkan pohon yang identik.
 
 ## Uji kesepuluh (build kesepuluh): karakter memanjang, 30 fps pas
@@ -415,10 +415,10 @@ profil 29 detik).
   `773888.06 773888.06 440`). Perbaikan translator build 10 mempertahankan
   pasangan di titik gabung tingkat blok, tetapi **phi SSA** di kepala loop
   masih memakai aturan lama (berpasangan hanya kalau semua sumber
-  berpasangan) dan menandai f0..f7 skalar. Akibatnya tepi `801657DC → 8016580C`
+  berpasangan) dan menandai f0..f7 skalar. Akibatnya tepi `801657DC â†’ 8016580C`
   (tulang sama) melebarkan dengan `PsFromScalar` sebuah register yang
   sebenarnya berisi pasangan dari iterasi sebelumnya: bit pasangan dibaca
-  sebagai double → NaN. Diperbaiki: phi ikut keputusan gabung blok. Test
+  sebagai double â†’ NaN. Diperbaiki: phi ikut keputusan gabung blok. Test
   translator `LoopCarriedPair...` kini memeriksa tidak ada pelebaran setelah
   kepala loop. Hasil terjemah ulang diperiksa: pelebaran hanya di blok masuk
   fungsi untuk `0x801657C4`, `0x8016574C`, `0x80165844`.
@@ -434,10 +434,10 @@ profil 29 detik).
   render sibuk ~65%, tidak menunggu GPU (0 ms), menunggu layar 8 ms per 60
   frame. Thread game tidur 23%, jadi ~25 ms kerja per frame; 30 fps pas adalah
   kuantisasi double-buffer XFB (juga terjadi di Wii asli bila frame > 16,7 ms).
-  Profil (`pcprof.py`, atribusi pc→lr): `GuestSafePoint` →
+  Profil (`pcprof.py`, atribusi pcâ†’lr): `GuestSafePoint` â†’
   `VI_HLE_ProcessRetracesDeferred`/alarm/audio menyalin konteks CPU penuh dan
   mengurung penundaan scheduler di setiap safe point walau tidak ada yang
-  jatuh tempo (~10–14%); native `PSMTXConcat` me-resolve pointer 60 kali per
+  jatuh tempo (~10â€“14%); native `PSMTXConcat` me-resolve pointer 60 kali per
   panggilan (~7%); `malloc` dari antrean renderer (~2%). Mutex jalur lambat
   sudah hilang (dari ~15% ke ~2%).
 
@@ -449,8 +449,8 @@ profil 29 detik).
   `PSMTXConcat`/`PSMTXCopy`/`PSMTXIdentity` membaca/menulis matriks utuh;
   kolam buffer FIFO renderer 512.
 - Menu: izin screenshot dicoba ulang tiap 5 detik selama ditolak.
-- NRO: SHA-256 `062a1eb4c0c5…`, simbol di `output/builds/062a1eb4c0c5/`.
-  Patch 0004 diperbarui (10 berkas); patch 0001–0004 terpasang bersih dan
+- NRO: SHA-256 `062a1eb4c0c5â€¦`, simbol di `output/builds/062a1eb4c0c5/`.
+  Patch 0004 diperbarui (10 berkas); patch 0001â€“0004 terpasang bersih dan
   menghasilkan pohon yang identik.
 
 ## Uji kesebelas (build kesebelas): karakter benar, pertarungan ramai terikat render
@@ -463,9 +463,9 @@ detik), 8 capture di `run11/album`.
   tombol Capture berfungsi.
 - **Save**: dialog "belum ada save data, mulai tanpa save?" muncul (wajar untuk
   pemain baru); tidak ada lagi "memori penuh".
-- **Pertarungan ramai 19–26 fps, terikat thread render**: thread render sibuk
-  90–95%, perintah 22–33 ms per frame untuk 5.000–7.500 draw GX yang menjadi
-  hanya 240–430 batch GPU. Jadi biaya **per draw GX** yang dominan, bukan GPU
+- **Pertarungan ramai 19â€“26 fps, terikat thread render**: thread render sibuk
+  90â€“95%, perintah 22â€“33 ms per frame untuk 5.000â€“7.500 draw GX yang menjadi
+  hanya 240â€“430 batch GPU. Jadi biaya **per draw GX** yang dominan, bukan GPU
   (tunggu GPU 0 ms). Profil thread render: `RunDraw` 28%, `ConvertVertices`
   15,5%, `texture_for` 7,5%, `memmove` 6%, dan fungsi kecil yang **tidak
   di-inline** (`ReadComp` 3,8%, `AttrType` 3,7%, `Be16` 2,9%, `AttrSize`
@@ -475,10 +475,10 @@ detik), 8 capture di `run11/album`.
   GCC menganggap setiap fungsi global bisa diganti (semantic interposition)
   dan tidak meng-inline satu pun.
 - **Thread game**: 12,7% tidur (menunggu render). Sisa overhead: timebase guest
-  lewat `steady_clock`/`clock_gettime` tiga kali per `OSGetTime` (~5–6%),
+  lewat `steady_clock`/`clock_gettime` tiga kali per `OSGetTime` (~5â€“6%),
   salinan konteks CPU untuk alarm yang belum jatuh tempo (`memmove` 3,8%).
-- **Loading sebelum pertarungan (54–70 dtk) dan cutscene (71–80 dtk)**: thread
-  render 97–99% sibuk tetapi perintah + draw GPU hanya ~80 ms dari 1.850 ms per
+- **Loading sebelum pertarungan (54â€“70 dtk) dan cutscene (71â€“80 dtk)**: thread
+  render 97â€“99% sibuk tetapi perintah + draw GPU hanya ~80 ms dari 1.850 ms per
   60 frame; sisanya belum terbaca (build 12 mencatat waktu per jenis paket).
 - **Splash**: teks boot `GITHUB | NX-MOD | WII-NX` (~0,5 dtk), lalu layar hitam
   ~7,5 dtk selama game memuat (tidak ada present dari 1,2 dtk sampai 8,7 dtk),
@@ -487,7 +487,7 @@ detik), 8 capture di `run11/album`.
 
 ## Build ke-12 (belum diuji)
 
-- **Splash pemain** (`splashscreen.jpg` → `tools/make-splash.ps1` →
+- **Splash pemain** (`splashscreen.jpg` â†’ `tools/make-splash.ps1` â†’
   `splash.rgba` 1280x720 RGBA di folder game SD): tampil sejak boot dengan
   framebuffer libnx (menggantikan teks), tetap di layar sampai deko3d
   mengambil alih, lalu dilapis di atas setiap frame (overlay `scale 0` =
@@ -510,11 +510,11 @@ detik), 8 capture di `run11/album`.
   keluar dini bila kepala antrean belum jatuh tempo (tanpa menyalin konteks).
 - **Diagnosis**: baris `gx-native: by kind:` per 60 frame (FIFO, display list,
   salinan tekstur, salinan display, present, frame tak digambar).
-- NRO: SHA-256 `279410724ed1…`, simbol di `output/builds/279410724ed1/`.
+- NRO: SHA-256 `279410724ed1â€¦`, simbol di `output/builds/279410724ed1/`.
   Diperiksa di ELF: `RunDraw` tidak lagi memanggil `Be16`/`AttrType`/
   `PackedAttrSize` per draw, `ConvertVertices` hanya memanggil `ReadColor`,
   `PPC_Mftb` membaca `cntpct_el0`, dan semua hook baru terhubung. Patch 0005
-  (10 berkas); 0001–0005 terpasang bersih dan menghasilkan pohon yang identik.
+  (10 berkas); 0001â€“0005 terpasang bersih dan menghasilkan pohon yang identik.
 - Di kartu SD dibutuhkan juga `games/basara2-nx/splash.rgba` (3,5 MB).
 
 ## Uji ke-12 (build ke-12): splash jalan, thread render tidak lagi penghambat utama
@@ -525,9 +525,9 @@ Log `testing_logs/run12/` (boot.log 160 detik, profil 29 detik saat bertarung),
 
 - **Splash**: dibaca 142 ms setelah boot; layar strap dilewati (state 0 di
   8,6 dtk, "skipped at step 1", state 2 di 8,8 dtk); splash hilang di 9,2 dtk.
-- **Pertarungan**: 60 frame per 1,0–2,3 dtk (26–60 fps; satu segmen 6.750
+- **Pertarungan**: 60 frame per 1,0â€“2,3 dtk (26â€“60 fps; satu segmen 6.750
   draw/frame tepat 60 fps). Thread render kini **menganggur 37%** (sebelumnya
-  ~5%): `ConvertVertices` 15,5% → 6,4%, `RunDraw` 28% → 20,5%. Thread game
+  ~5%): `ConvertVertices` 15,5% â†’ 6,4%, `RunDraw` 28% â†’ 20,5%. Thread game
   hampir tidak pernah menunggu render (tunggu frame 0 ms), jadi penghambatnya
   kini **thread game** (~25 ms kerja per frame) plus kuantisasi retrace: frame
   di atas 16,7 ms tampil 30 fps, di atas 33,3 ms 20 fps (capture: 20 FPS 57 ms).
@@ -537,9 +537,9 @@ Log `testing_logs/run12/` (boot.log 160 detik, profil 29 detik saat bertarung),
   `clock_gettime` di setiap baris; early-out retrace VI masih lewat
   `steady_clock`. Reverb AXFX (`func_80376514`, setelah `AXFXReverbHiExpInit`)
   ~2%. `PpcFmaddsInline` (fmadds akurat) tidak di-inline, ~2%.
-- **Loading sebelum pertarungan** (59–75 dtk): ~60 fps; `present` 900 ms per
+- **Loading sebelum pertarungan** (59â€“75 dtk): ~60 fps; `present` 900 ms per
   60 frame karena `frame_end` menunggu fence GPU (beban GPU layar loading),
-  frameskip melewati 25–27 frame per 60. Tidak memperlambat loading.
+  frameskip melewati 25â€“27 frame per 60. Tidak memperlambat loading.
 - Satu jeda 7 dtk (150 dtk) saat trace GX pertarungan ditulis ke kartu SD
   (diagnosis otomatis, sekali per sesi).
 
@@ -547,7 +547,7 @@ Log `testing_logs/run12/` (boot.log 160 detik, profil 29 detik saat bertarung),
 
 - **Menu GRAPHIC baru**: Anti-aliasing (Mati/FXAA, pass pasca-proses di
   present), Penajaman layar (Mati/Rendah/Tinggi, unsharp mask), Filter tekstur
-  (Bawaan/Bilinear/Nearest), Anisotropic filtering (Mati–16x), Detail tekstur
+  (Bawaan/Bilinear/Nearest), Anisotropic filtering (Matiâ€“16x), Detail tekstur
   LOD (Normal/Tajam/Sangat tajam/Halus/Sangat halus), Cek perubahan tekstur
   (Akurat/Cepat: dicek ulang tiap 4 frame, tanpa hash penuh), Frameskip
   (Mati/Auto/Selalu). Tersimpan di `port_settings.ini`.
@@ -560,7 +560,7 @@ Log `testing_logs/run12/` (boot.log 160 detik, profil 29 detik saat bertarung),
   sebelum tanda itu selesai (`WiinxGxRenderMark`/`WiinxGxRenderReached`).
 - **Thread game**: jejak tidur dan ring trace tanpa `snprintf`/`clock_gettime`;
   early-out retrace VI dari `CNTPCT_EL0`.
-- **Jeda 7 dtk di 144–151 dtk**: waktu perintah 23x normal dengan draw lebih
+- **Jeda 7 dtk di 144â€“151 dtk**: waktu perintah 23x normal dengan draw lebih
   sedikit; dugaan: atribut terindeks dicari satu per satu (jendela array gagal
   dipetakan). Log `by kind` kini menghitung pencarian satu per satu itu.
 - **Thread render**: jendela memori array vertex disimpan per array (bukan
@@ -569,11 +569,11 @@ Log `testing_logs/run12/` (boot.log 160 detik, profil 29 detik saat bertarung),
   invalidate).
 - MSAA belum: EFB perlu di-resolve sebelum setiap salinan EFB (efek, bayangan);
   untuk SSAA pilih resolusi handheld 1920x1080.
-- NRO: SHA-256 `7a803fd06a1f…`, simbol di `output/builds/7a803fd06a1f/`.
+- NRO: SHA-256 `7a803fd06a1fâ€¦`, simbol di `output/builds/7a803fd06a1f/`.
   Diperiksa di ELF: `GXEnableBreakPt` mengambil tanda antrean, breakpoint
   memeriksa `WiinxGxRenderReached` (2 tempat), opsi grafis dibaca di sampler,
   cek tekstur dan present, `post_present` dipanggil dari present. Test host GX
-  (6) lulus. Patch 0005 (13 berkas); 0001–0005 terpasang bersih dan menghasilkan
+  (6) lulus. Patch 0005 (13 berkas); 0001â€“0005 terpasang bersih dan menghasilkan
   pohon yang identik.
 
 ## Uji ke-13 (build ke-13): macet di splash
@@ -599,8 +599,8 @@ di-fsync; `crash_noframes.txt` dan `crash_stuck.txt` dari watchdog).
 - Perbaikan macet di atas (`vi.cpp`).
 - Splash dipresent sekali tepat saat deko3d mengambil layar (`initialize()`,
   dipanggil GXInit sebelum thread render ada): tidak ada lagi layar hitam.
-- **Tab bahasa (LANGUAGE)**: English (bawaan), Bahasa Indonesia, 日本語,
-  Русский untuk seluruh menu, panel statistik dan pesan. Teks di
+- **Tab bahasa (LANGUAGE)**: English (bawaan), Bahasa Indonesia, æ—¥æœ¬èªž,
+  Ð ÑƒÑÑÐºÐ¸Ð¹ untuk seluruh menu, panel statistik dan pesan. Teks di
   `native/basara2_menu_text.inc` (tabel per `TextId`, urutan diperiksa saat
   kompilasi). Font: `tools/make-menu-font.ps1` merender glyph yang dipakai
   (407: ASCII, Kirilik, Jepang) dari Yu Gothic UI Semibold menjadi atlas alpha
@@ -608,24 +608,24 @@ di-fsync; `crash_noframes.txt` dan `crash_stuck.txt` dari watchdog).
   `build-basara.sh` lewat interop WSL bila teksnya lebih baru. Tanpa atlas,
   font konsol (ASCII). Menu kini digambar 2x (960x520), tampil 100% handheld
   dan 150% docked (overlay `scale` >= 100 = persen, difilter).
-- NRO: SHA-256 `693602d773eb…`, simbol di `output/builds/693602d773eb/`.
+- NRO: SHA-256 `693602d773ebâ€¦`, simbol di `output/builds/693602d773eb/`.
   Diperiksa di ELF: early-out VI menghitung selisih jam sekali (guard statis,
   `steady_clock` lalu `cntpct_el0`), `initialize()` memanggil
   `SwitchBootSplashRelease`, `initialize_screen`, lalu `present_now`; teks dan
-  atlas font menu ada. Patch 0005 (13 berkas); 0001–0005 terpasang bersih dan
+  atlas font menu ada. Patch 0005 (13 berkas); 0001â€“0005 terpasang bersih dan
   menghasilkan pohon yang identik.
 
 ## Uji ke-14 (build ke-14): jalan lagi, thread game kini penghambatnya
 
 Log `testing_logs/run14/` (boot.log 140 dtk, profil 30 dtk), 3 capture.
 
-- Game jalan; strap dilewati di 8,6 dtk, splash memudar ke hitam 8,6–9,1 dtk:
+- Game jalan; strap dilewati di 8,6 dtk, splash memudar ke hitam 8,6â€“9,1 dtk:
   "kedipan hitam" yang tersisa adalah pudaran ke hitam itu, sebelum layar game.
 - **Pertarungan**: 60 frame per ~1,98 dtk (30 fps) dengan thread render sibuk
-  ~45% (render 50% di panel, tunggu render 0 ms); capture puncak 21–22 FPS,
-  frame terlama 50 ms, CPU game 79–81%. Jadi kini **thread game** penghambatnya
+  ~45% (render 50% di panel, tunggu render 0 ms); capture puncak 21â€“22 FPS,
+  frame terlama 50 ms, CPU game 79â€“81%. Jadi kini **thread game** penghambatnya
   (~38 ms kerja per frame di adegan terberat), ditambah kuantisasi retrace:
-  frame 20–33 ms tampil 30 fps, di atas 33 ms 20 fps. Menurunkan kualitas
+  frame 20â€“33 ms tampil 30 fps, di atas 33 ms 20 fps. Menurunkan kualitas
   render tidak menaikkan FPS lagi.
 - Profil thread game: tidur 21%, layanan safe point/VI/alarm/audio ~15%
   (sebagian besar di loop idle), sisanya kode game yang tersebar rata.
@@ -638,7 +638,7 @@ Log `testing_logs/run14/` (boot.log 140 dtk, profil 30 dtk), 3 capture.
   breakpoint belum tercapai), paling lama 40 ms, dan hanya bila game sedang
   membuat frame (token terakhir < 150 ms). Retrace yang ditahan dikirim begitu
   frame selesai dan retrace berikutnya dihitung darinya: frame 38 ms jadi ~26
-  fps (bukan 20), frame 20–25 ms jadi 40–50 fps (bukan 30). Pilihan "Wii
+  fps (bukan 20), frame 20â€“25 ms jadi 40â€“50 fps (bukan 30). Pilihan "Wii
   (vsync)" mengembalikan perilaku lama.
 - **Preset grafis**: Very Low / Low / Medium / High / Ultra (resolusi kedua
   mode, AA, penajaman, filter, anisotropi, LOD, cek tekstur, frameskip);
@@ -652,19 +652,19 @@ Log `testing_logs/run14/` (boot.log 140 dtk, profil 30 dtk), 3 capture.
 - Tidak ditambahkan: "draw distance". Renderer menganggur separuh waktu, jadi
   memotong objek di renderer tidak menaikkan FPS; jarak gambar milik game
   sendiri belum ditemukan.
-- NRO: SHA-256 `6229597affc3…`, simbol di `output/builds/6229597affc3/`.
-  Semua hook baru terhubung di ELF. Patch 0005 (13 berkas); 0001–0005
+- NRO: SHA-256 `6229597affc3â€¦`, simbol di `output/builds/6229597affc3/`.
+  Semua hook baru terhubung di ELF. Patch 0005 (13 berkas); 0001â€“0005
   terpasang bersih dan menghasilkan pohon yang identik.
 
 ## Uji ke-15 (build ke-15, preset Very Low): logika lebih cepat, tampilan separuhnya
 
 Log `testing_logs/run15/`, 5 capture.
 
-- **FPS logika game** (frame per 60 salinan display): pertarungan 25–48 fps
-  (run 14: 20–30), adegan ringan 60; video intro ~50. Sinkron frame "Cepat"
+- **FPS logika game** (frame per 60 salinan display): pertarungan 25â€“48 fps
+  (run 14: 20â€“30), adegan ringan 60; video intro ~50. Sinkron frame "Cepat"
   bekerja (retrace ditahan sampai frame selesai).
 - Tetapi preset Very Low memakai frameskip "Selalu": separuh frame tidak
-  ditampilkan, jadi panel menunjukkan 12–24 FPS, padahal render hanya 6–41%
+  ditampilkan, jadi panel menunjukkan 12â€“24 FPS, padahal render hanya 6â€“41%
   sibuk. Frameskip tidak berguna selama thread game yang lambat.
 - Thread game tak lagi menganggur, tetapi selama retrace ditahan setiap safe
   point mengambil jalur penuh VI (salin konteks, kunci VI yang berebut):
@@ -679,7 +679,7 @@ Log `testing_logs/run15/`, 5 capture.
   kunci).
 - Preset Very Low: frameskip Auto (bukan Selalu).
 - Panel statistik: "FPS x (game y)" = frame tampil dan frame logika game.
-- NRO: SHA-256 `8394bc1238e7…`, simbol di `output/builds/8394bc1238e7/`;
+- NRO: SHA-256 `8394bc1238e7â€¦`, simbol di `output/builds/8394bc1238e7/`;
   patch 0005 (13 berkas) terverifikasi.
 
 ## Uji ke-16 (build ke-16): makin tidak stabil
@@ -688,7 +688,7 @@ Log `testing_logs/run16/`, 7 capture.
 
 - Setelan pemain masih frameskip 2 ("Selalu", dari preset Very Low lama): yang
   tampil separuh frame game (17 dari 36, 23 dari 46 pada video).
-- Frame terlama 100–110 ms. `WiinxViHoldRetrace` 2% dan
+- Frame terlama 100â€“110 ms. `WiinxViHoldRetrace` 2% dan
   `Basara2FramePacingFast` 1,2% swa-waktu: hook penahan retrace dipanggil
   jutaan kali dari loop idle dan dari `VIGetRetraceCount` yang dipoll game.
   Retrace ditahan justru saat game *menunggu* retrace itu (frame berikutnya
@@ -701,12 +701,12 @@ Log `testing_logs/run16/`, 7 capture.
   loop idle, getter VI dan rescue selalu mengirimnya, dan retrace yang ditahan
   lalu dikirim jalur mana pun dihitung ulang dari saat itu.
 - Frameskip "Selalu" dihapus (nilai 2 tersimpan menjadi Auto).
-- NRO: SHA-256 `ce3a94b81b5c…`, simbol di `output/builds/ce3a94b81b5c/`;
+- NRO: SHA-256 `ce3a94b81b5câ€¦`, simbol di `output/builds/ce3a94b81b5c/`;
   patch 0005 terverifikasi.
 
 ## Uji ke-17 (build ke-17): membaik; profil ternyata bias
 
-Log `testing_logs/run17/`. Video 47–48 fps (CPU game 100%), menu 60 fps;
+Log `testing_logs/run17/`. Video 47â€“48 fps (CPU game 100%), menu 60 fps;
 pertarungan ramai masih lambat (OC maksimum: cukup mulus).
 
 - **Bias sampler PC**: watchdog meminta safe point lalu langsung mengambil
@@ -724,12 +724,12 @@ pertarungan ramai masih lambat (OC maksimum: cukup mulus).
 
 - 5b.0: sampel PC diambil sebelum meminta safe point.
 - 5b.1: float tunggal cepat di Switch (`MKW_FAST_SINGLE_FLOAT`): `fmadds`
-  dkk. dan `fmuls` tanpa pembulatan 25-bit/koreksi tie (selisih ≤ 1 ulp);
+  dkk. dan `fmuls` tanpa pembulatan 25-bit/koreksi tie (selisih â‰¤ 1 ulp);
   semua shard dikompilasi ulang.
 - 5b.2: tulis FIFO GX lewat buffer 512 byte.
 - 5b.3: log `[mem] slow path` tiap 10 dtk (wilayah alamat yang lewat jalur
   lambat).
-- NRO: SHA-256 `067c13bf420c…`, simbol di `output/builds/067c13bf420c/`.
+- NRO: SHA-256 `067c13bf420câ€¦`, simbol di `output/builds/067c13bf420c/`.
   `PpcFmaddsInline` kini 56 byte (sebelumnya 244). Patch 0005 (15 berkas)
   terverifikasi.
 
@@ -742,7 +742,7 @@ slowmo dengan suara kresek, begitu juga gameplay.
   game; `Audio_HLE_Tick` membuang waktu yang tidak terkejar (catch-up mati),
   jadi saat thread game kewalahan blok audio hilang (kresek) dan video, yang
   mengikuti jam audio, melambat. Akar masalah: kecepatan thread game.
-- **Log `[mem] slow path`**: 5–9 juta akses per detik ke RAM biasa (MEM1
+- **Log `[mem] slow path`**: 5â€“9 juta akses per detik ke RAM biasa (MEM1
   0x80/0x81, MEM2 0x90) lewat `ReadResolvedFallback`/`WriteResolvedFallback`.
   Profil (sampler tak bias): kedua fallback 15,5% thread game (termasuk biaya
   penghitung diagnosisnya), helper float 7,6% (turun dari 12%), kode game 53%.
@@ -759,7 +759,7 @@ slowmo dengan suara kresek, begitu juga gameplay.
 - `psq` load/store float memakai penunjuk host dari tabel halaman dan dipaksa
   inline.
 - Semua shard dikompilasi ulang.
-- NRO: SHA-256 `43a75dd62bab…`, simbol di `output/builds/43a75dd62bab/`.
+- NRO: SHA-256 `43a75dd62babâ€¦`, simbol di `output/builds/43a75dd62bab/`.
   Ukurannya naik dari 112 MB ke 153 MB karena jalur cepat ter-inline di puluhan
   ribu situs akses memori; kode yang lebih besar bisa membebani cache instruksi,
   jadi dampak bersihnya harus diukur di Switch. Patch 0005 (17 berkas)
@@ -768,18 +768,18 @@ slowmo dengan suara kresek, begitu juga gameplay.
 ## Uji ke-19 (build ke-19): jauh lebih baik, masih slowmo di clock bawaan
 
 Log `testing_logs/run19/`. Di clock bawaan (CPU 1020 MHz, GPU 307 MHz)
-pertarungan 30–50 fps logika dengan jeda sesekali (13–20 fps), masih slowmo dan
-kresek; dengan OC (CPU 1785, GPU 760) lumayan lancar. Video ~54–56 fps logika,
+pertarungan 30â€“50 fps logika dengan jeda sesekali (13â€“20 fps), masih slowmo dan
+kresek; dengan OC (CPU 1785, GPU 760) lumayan lancar. Video ~54â€“56 fps logika,
 masih slowmo/kresek di clock bawaan.
 
-- `[mem] slow path`: 0 (build 18: 5–9 juta/detik).
+- `[mem] slow path`: 0 (build 18: 5â€“9 juta/detik).
 - Profil thread game: kode terjemahan 74%. Teratas `func_8016574C` 4,4%,
   `func_801657C4` 4,1%, `func_803F8A9C` (video) 4,0%, `func_80165844` 3,7%,
   `func_8002A0A8` 3,6% (uji tabrakan; memanggil PSVECSubtract/Dot/Cross
-  terjemahan, ±1,7% lagi), `gx_native::write` 2,8%. Ketiga fungsi 0x80165xxx
+  terjemahan, Â±1,7% lagi), `gx_native::write` 2,8%. Ketiga fungsi 0x80165xxx
   adalah kernel skinning paired-single tulisan tangan; bersama helper psq yang
-  dipanggilnya (load/store GQR6 berpasangan dengan scale ≠ 0 selalu ke jalur
-  out-of-line) ±16% thread game.
+  dipanggilnya (load/store GQR6 berpasangan dengan scale â‰  0 selalu ke jalur
+  out-of-line) Â±16% thread game.
 - Controller: Joy-Con yang dilepas dari konsol saat bermain tidak tersambung
   lagi. Log hanya `kpad chan=0`; perubahan gaya pad belum dicatat.
 
@@ -795,15 +795,15 @@ masih slowmo/kresek di clock bawaan.
   sudah ada tidak ditimpa. `basara2_heapcheck.cpp` (jalan saat static init)
   menulis ke folder baru. Staging `output/sdmc/switch/basara2-nx/`.
 - **Controller**: hold type horizontal; satu Joy-Con miring menjadi pad
-  sendiri (tombol wajah, SL/SR → L/R, Minus/stick dipetakan ke posisi pad
+  sendiri (tombol wajah, SL/SR â†’ L/R, Minus/stick dipetakan ke posisi pad
   penuh; Joy-Con kanan memakai stiknya sebagai stik kiri). Setiap perubahan gaya
   pad dicatat di `boot.log` (`[input] player N: ...`). Setelah satu detik tanpa
   controller sama sekali (Joy-Con dilepas, controller mati) layar controller
   sistem (`hidLaShowControllerSupport`, 1 pemain) muncul seperti game Switch.
-  CONTROLLER → "Atur controller (2 pemain)" membuka layar yang sama untuk 2
+  CONTROLLER â†’ "Atur controller (2 pemain)" membuka layar yang sama untuk 2
   pemain (hook `WiinxPortMenuControllers`). Pemain N = channel Wii N (Wii
   Remote + Classic Controller), jadi pemain 2 memakai controller kedua.
-- NRO: SHA-256 `a6fb17bc0b52…`, simbol dan NRO di `output/builds/a6fb17bc0b52/`.
+- NRO: SHA-256 `a6fb17bc0b52â€¦`, simbol dan NRO di `output/builds/a6fb17bc0b52/`.
   Patch 0005: 20 berkas, terverifikasi.
 
 ## Build ke-21 (belum diuji)
@@ -817,7 +817,7 @@ masih slowmo/kresek di clock bawaan.
   ketiganya kontrak "complete context" (indeks register dinamis), jadi
   pemanggilnya menyinkronkan konteks penuh: biaya per panggilan, bukan per
   vertex. Translate ternyata inkremental (hanya shard yang berubah: 16 langkah,
-  ±10 menit). NRO `373e2af36fca…` (`output/builds/373e2af36fca/`).
+  Â±10 menit). NRO `373e2af36fcaâ€¦` (`output/builds/373e2af36fca/`).
 
 ## Build ke-22 (belum diuji)
 
@@ -831,7 +831,7 @@ Build 21 ditambah:
   `[audio] ... dropped ring-full underruns` dicatat tiap 10 detik di
   `boot.log` (sebelumnya hanya dengan dev logging), supaya uji berikutnya
   menunjukkan apakah kresek berasal dari underrun atau blok yang dibuang.
-- NRO `d024220f7c1d…` (`output/builds/d024220f7c1d/`), patch 0005 (21 berkas) terverifikasi.
+- NRO `d024220f7c1dâ€¦` (`output/builds/d024220f7c1d/`), patch 0005 (21 berkas) terverifikasi.
 
 ## Uji ke-20 (build ke-22): sedikit lebih baik, masih slowmo dan kresek
 
@@ -840,22 +840,22 @@ Log `testing_logs/run20/` (clock bawaan, CPU 1020 / GPU 307 MHz).
 - Migrasi folder berjalan: `sdmc:/wii-nx/` hilang, isinya (disc, `system/nand`,
   config, log) ada di `sdmc:/switch/basara2-nx/`. Model karakter tetap benar
   dengan skinning native.
-- Pertarungan: FPS game 25–35, "CPU game 99%", render 67–72%.
+- Pertarungan: FPS game 25â€“35, "CPU game 99%", render 67â€“72%.
 - **Audio**: output tepat real time (64.000 sampel/detik = 32 kHz stereo),
   dalam 200 detik hanya 7 underrun dan 43 blok dibuang. Kresek bukan dari
   jalur output, tetapi dari game sendiri yang terlambat men-decode/mengisi
   stream audionya karena thread game terlalu lambat. Obatnya kecepatan
   thread game.
-- Profil (30 s pertarungan): ketiga kernel skinning native masih ±9,7%
-  (dari ±14,7%), karena helper elemen tidak ter-inline dan bercabang per
+- Profil (30 s pertarungan): ketiga kernel skinning native masih Â±9,7%
+  (dari Â±14,7%), karena helper elemen tidak ter-inline dan bercabang per
   elemen. Thread game menunggu thread render di `gx_native::end_frame` (4 dari
   30 sampel stack: satu frame dalam antrean). Lock `malloc` direbut dengan
   thread render (alokasi node `std::deque` per 8 paket GX; `svcArbitrateLock`
   1,1%), dan `std::call_once` mengunci mutex di setiap paket.
 - Kelas instruksi host di fungsi terjemahan teratas: load/store 30%, ALU 26%,
-  spill stack 16%, tabel halaman ±14%, float 10%. Akses memori guest = dua load
+  spill stack 16%, tabel halaman Â±14%, float 10%. Akses memori guest = dua load
   berantai (bias tabel halaman, lalu datanya). Fungsi terjemahan teratas kini
-  hanya ±2,6%: profil datar, sisa percepatan harus sistemik (lihat PLAN 5b.8).
+  hanya Â±2,6%: profil datar, sisa percepatan harus sistemik (lihat PLAN 5b.8).
 
 ## Build ke-23 (belum diuji)
 
@@ -870,7 +870,7 @@ Log `testing_logs/run20/` (clock bawaan, CPU 1020 / GPU 307 MHz).
   (draw < 800 per frame dan thread game < 15% idle dua laporan berturut,
   berhenti saat draw pertarungan mulai) dan untuk video pertama (dipicu
   `basara2_synth.cpp`), selain pertarungan.
-- NRO `51c135e8d949…` (`output/builds/51c135e8d949/`), patch 0005 (21 berkas) terverifikasi.
+- NRO `51c135e8d949â€¦` (`output/builds/51c135e8d949/`), patch 0005 (21 berkas) terverifikasi.
 
 ## Uji ke-21 (build ke-23): pertarungan naik, video dan layar sebelum tempur lambat
 
@@ -879,26 +879,26 @@ Log `testing_logs/run21/` (clock bawaan). Tiga profil otomatis:
 `pcsamples_2.bin` (detik 62-92, layar peta/potret sebelum tempur),
 `pcsamples_3.bin` (pertarungan).
 
-- Pertarungan: FPS game ±37 (25-35 di uji 20), CPU game 100%, render 82%.
+- Pertarungan: FPS game Â±37 (25-35 di uji 20), CPU game 100%, render 82%.
   Skinning native turun ke 5,7% (dari 9,7%). Teratas kini uji tabrakan
-  0x8002A0A8 + PSVECSubtract/Cross (±6,8%).
+  0x8002A0A8 + PSVECSubtract/Cross (Â±6,8%).
 - **Video** (intro, layar peta; 2 draw per frame, CPU game 100%, 49-55 fps):
-  `func_80407CD4` 37,5% thread game = konversi YUV 4:2:0 → tekstur GX RGBA8
+  `func_80407CD4` 37,5% thread game = konversi YUV 4:2:0 â†’ tekstur GX RGBA8
   pemutar video (tabel float, `ps_add`, store u8 lewat GQR4). Fungsi 0x8041xxxx-
   0x8042xxxx lainnya (9,5%, 8,5%, 5,7%, ...) kemungkinan dekoder MPEG-nya.
 - **Layar sebelum tempur** (potret karakter, 71 draw, CPU game 9%, render 91%,
-  51-53 fps): present ±19 ms per frame, thread render menunggu fence GPU 57%,
+  51-53 fps): present Â±19 ms per frame, thread render menunggu fence GPU 57%,
   padahal GPU hanya 5 draw per frame. Penyebab: pacing "Cepat" menahan retrace
   sampai frame tergambar, dan "tergambar" baru setelah present yang menunggu
   vsync. VI lalu menggeser jadwal retrace ke "sekarang" setiap kali tertahan,
-  sehingga setiap periode bertambah sebesar tahanannya (±52 fps). Layar yang
+  sehingga setiap periode bertambah sebesar tahanannya (Â±52 fps). Layar yang
   majunya per frame jadi lebih lama: ini "loading" yang terasa lambat.
 - Timer "GPU at frame end" mengukur tempat yang salah (`gx_frame_done`, bukan
   tunggu fence di `dk::present()`).
 
 ## Build ke-24 (belum diuji)
 
-- `native/basara2_movie.cpp`: 0x80407CD4 (YUV → RGBA8 bertile) native. Tabel,
+- `native/basara2_movie.cpp`: 0x80407CD4 (YUV â†’ RGBA8 bertile) native. Tabel,
   penjumlahan dan urutannya sama dengan aslinya (bit texel sama), memori lewat
   penunjuk host per baris.
 - VI (patch 0005): setelah retrace ditahan, jadwal digeser ke "sekarang" hanya
@@ -907,7 +907,7 @@ Log `testing_logs/run21/` (clock bawaan). Tiga profil otomatis:
 - Renderer: tunggu fence GPU di `dk::present()` dihitung dalam "for the GPU at
   frame end".
 
-## Build ke-26 (belum diuji; NRO `edb5a68eabab…`, `output/builds/edb5a68eabab/`)
+## Build ke-26 (belum diuji; NRO `edb5a68eababâ€¦`, `output/builds/edb5a68eabab/`)
 
 - `native/basara2_mpeg.cpp`: decoder blok DCT MPEG-1 pemutar video native.
   0x804232D4 (blok non-intra, 9,5% thread game saat video di uji 21) dan
@@ -926,12 +926,12 @@ Log `testing_logs/run22/` (clock bawaan). Video (cutscene) kini lancar dengan
 konversi YUV dan decoder MPEG native.
 
 - Layar potret sebelum tempur: masih slowmo, video tertinggal dari audionya.
-  Dengan timer present yang diperbaiki: GPU ±1100 ms per 60 frame (±19 ms per
-  frame) di layar ini, ±21 ms per 60 frame di pertarungan. 71 draw GX (5 draw
+  Dengan timer present yang diperbaiki: GPU Â±1100 ms per 60 frame (Â±19 ms per
+  frame) di layar ini, Â±21 ms per 60 frame di pertarungan. 71 draw GX (5 draw
   GPU) per frame di 1280x720: batas fill-rate GPU 307 MHz (lapisan layar
   penuh), bukan CPU (thread game 9%).
 - Pertarungan: profil datar. Teratas uji tabrakan 0x8002A0A8 + PSVECSubtract/
-  Cross (±7,5%), `gx_native::write` 3,6%, skinning ±6%.
+  Cross (Â±7,5%), `gx_native::write` 3,6%, skinning Â±6%.
 
 ## Build ke-27 (belum diuji)
 
@@ -951,9 +951,9 @@ konversi YUV dan decoder MPEG native.
   `switch/basara2-nx/link_libraries.txt` (cmake/game, patch 0005). Jam bar loading
   splash mulai saat game dimulai (`Basara2SplashRestartClock`).
 
-## Build ke-28 (belum diuji; NRO `fb29be647689…`, `output/builds/fb29be647689/`, patch 0005 22 berkas)
+## Build ke-28 (belum diuji; NRO `fb29be647689â€¦`, `output/builds/fb29be647689/`, patch 0005 22 berkas)
 
-- `native/basara2_collision.cpp`: 0x8002A0A8 (segmen × segi empat, dengan
+- `native/basara2_collision.cpp`: 0x8002A0A8 (segmen Ã— segi empat, dengan
   PSVECSubtract/Dot/Cross/Add di dalamnya) native, konstanta dan urutan operasi
   float sama, termasuk word stack yang ikut tersimpan ke out+12.
 
@@ -972,7 +972,7 @@ Log `testing_logs/run23/`.
 - Pertarungan: uji tabrakan native tidak lagi muncul di atas; thread game
   10% idle.
 
-## Build ke-29 (belum diuji; NRO `db53092cf7a1…`, patch 0005 23 berkas)
+## Build ke-29 (belum diuji; NRO `db53092cf7a1â€¦`, patch 0005 23 berkas)
 
 - Penerjemah (patch 0005, `FunctionTranslator.cs`): anggaran inlining fungsi
   daun dinaikkan (callee sampai 80 instruksi guest, dari 56; pertumbuhan
@@ -993,7 +993,7 @@ render (core sendiri, CPU) 84-97% sibuk (`RunDraw` 16%, `ConvertVertices` 7%,
 Thread game 27% idle di pertarungan. Pemain: lancar dengan OC (GPU 768 MHz),
 kamera terbalik dari yang diharapkan.
 
-## Build ke-30/31 = v0.1.0 (belum diuji; NRO `8ad86e3fc813…`, patch 0005 23 berkas)
+## Build ke-30/31 = v0.1.0 (belum diuji; NRO `8ad86e3fc813â€¦`, patch 0005 23 berkas)
 
 - GRAPHIC: Batas FPS 60/30 (30: setiap frame kedua tidak digambar, logika
   game tetap 60), Clock CPU (Sistem/1224/1581/1785 MHz, bawaan 1785) dan GPU
@@ -1025,7 +1025,7 @@ frame, 32 MB; 1.632 dari 1.822 ms per 60 frame; commands 1.106 ms, GPU draws
 `texture_for` 16%, `ConvertVertices` 10%, `memmove` 7% (5% dari salinan
 `draw_converted` ke memori GPU), `draw_staged` 5%.
 
-## Build ke-32 (belum diuji; NRO `53f77eb1a577…`)
+## Build ke-32 (belum diuji; NRO `53f77eb1a577â€¦`)
 
 - `texture_for` (patch 0005): memo 512 entri per frame (alamat, ukuran, format,
   palet, invalidasi, epoch salinan EFB) menghindari pembacaan memori guest,
@@ -1058,8 +1058,8 @@ opsi (clock CPU dipasang 1785 MHz bawaan, lalu diganti Sistem lewat menu).
 - `port_settings.stable.ini`: profil stabil (batas 30 FPS tampilan dengan logika
   game 60, CPU 1785, GPU 460, resolusi dinamis nyala, profiler mati).
 - Belum dikerjakan (PLAN 5b.13): memecah thread render (butuh salinan `State`
-  ±25 KB per batch dan semua operasi GPU diteruskan berurutan; keuntungan
-  perkiraan ≤1,4x), cache hasil konversi display list (array kulit karakter
+  Â±25 KB per batch dan semua operasi GPU diteruskan berurutan; keuntungan
+  perkiraan â‰¤1,4x), cache hasil konversi display list (array kulit karakter
   ditulis ulang tiap frame; hanya geometri statis yang bisa di-cache).
 
 ## Uji ke-27 (build ke-33): pertarungan dibatasi GPU, clock tidak menempel
@@ -1092,7 +1092,7 @@ Jadi di sini batasnya GPU di 1280x720 (307 MHz), bukan CPU. Pengaturan pemain:
   audio dan disc) yang memanggil `dk::draw_converted`. Antrean 8 slot.
   Operasi lain yang menyentuh GPU (buka pass, copy EFB/display, present,
   snapshot) menunggu antrean kosong (`pipe_drain`) dulu, jadi tidak pernah
-  tumpang tindih dengan draw. Dinyalakan di GRAPHIC → "Render threads: 2
+  tumpang tindih dengan draw. Dinyalakan di GRAPHIC â†’ "Render threads: 2
   threads" (bawaan; "1 thread" = jalur lama). `boot.log`: `draw pipe thread
   started`.
 - Cache hasil konversi display list antar frame: tidak dibuat. Array posisi
@@ -1115,11 +1115,19 @@ layanan sistem pihak ketiga di jalur boot tanpa batas waktu.
   `clkrst` langsung seperti build 33). Isi lain sama dengan build 35 (dua
   thread render).
 
+## Uji ke-29 (build ke-36): masih layar hitam
+
+Log 	esting_logs/run29/: `clock manager did not answer in 2 s` pada 2102 ms, lalu tetap tidak ada `[menu] ready`. Thread yang menunggu `smGetService` menahan sesi `sm` libnx, sehingga `clkrst` sesudahnya ikut tertahan. Jalur IPC pengelola clock dihapus sepenuhnya.
+
+## Build ke-37 (belum diuji; NRO `dd69edfbc88e`)
+
+Kode clock kembali ke build 33 (hanya `clkrst`), plus baca-ulang clock 4 detik. Isi lain sama dengan build 35 (dua thread render).
+
 ## Risiko yang sudah terlihat
 
 | Risiko | Catatan |
 |---|---|
-| SDK 2006–2007 lebih tua dari semua game referensi nx-mod | 121 native tidak cocok signature. Yang paling berisiko: `NAND*` (save), `GXBegin/EndDisplayList`, `GXSetScissor`, `OSSleepTicks`, `EXIInit`, `DVDInit`. Semuanya jatuh ke kode terjemahan, yang biasanya benar tapi bergantung pada emulasi register hardware runtime |
+| SDK 2006â€“2007 lebih tua dari semua game referensi nx-mod | 121 native tidak cocok signature. Yang paling berisiko: `NAND*` (save), `GXBegin/EndDisplayList`, `GXSetScissor`, `OSSleepTicks`, `EXIInit`, `DVDInit`. Semuanya jatuh ke kode terjemahan, yang biasanya benar tapi bergantung pada emulasi register hardware runtime |
 | CRI Sofdec (video MPEG) dan ADX berjalan sebagai kode terjemahan | Berat di CPU. Kalau terlalu lambat, kandidat pertama untuk native/HLE |
 | Kinerja | MKW lewat toolkit yang sama baru sekitar 1/5 kecepatan. Basara banyak musuh di layar |
 
