@@ -1147,3 +1147,15 @@ yaitu pengiriman draw di CPU, yang tidak berkurang oleh resolusi.
 Build 38 (hanya alat ukur): profiler mengambil sampel thread draw-pipe R2 juga (`g_gxPipeThreadHandle`, penanda
 `0xFFFFFFFC`; `pcprof.py` menampilkan "thread pipe (R2)" dan stack ke-3). Langkah berikutnya: profil satu
 pertarungan (menu > profiler; `auto_profile` bisa dimatikan) lalu kurangi biaya R2 / salinan `State` per batch.
+
+## Run 31-32 (build 38, 39) dan build 40
+
+Run 32 (build 39, clock bawaan, dynamic res 55% = 704x396): pertarungan 42-56 fps. Overlay: CPU game 100%, render 82%,
+GPU 0.4 ms/frame. Baris `pipe:` baru: thread draw R2 bekerja 200-500 ms per detik dan tidur 65-95%; parser R1 menunggu
+slot kosong hanya 10-60 ms, tetapi menyalin State per batch 100-270 ms per detik. Jadi R2 bukan bottleneck; yang membatasi
+sekarang thread game (translated code, profil rata: tidak ada satu fungsi dominan) dan R1.
+Build 40: menu CPU clock / GPU clock / Render threads dihapus (manajer clock menimpa; draw pipe selalu aktif);
+game tidak lagi menyentuh clock. Salinan State untuk draw pipe tidak lagi membawa bayangan XF (`XfShadow`, 22 dari
+34 KB). FPS cap 30 = frameskip mode 2 (tiap frame kedua tidak digambar, logika game tetap 60): menghemat R1/R2/GPU,
+tetapi tidak thread game, jadi slow motion yang bersumber dari thread game tidak hilang karenanya.
+Berikutnya: profil thread game di pertarungan (menu > profiler, `pcprof.py --odd`), lalu kurangi biaya translated code.

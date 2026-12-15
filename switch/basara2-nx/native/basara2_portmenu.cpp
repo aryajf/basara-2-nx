@@ -264,15 +264,9 @@ constexpr GraphicChoice kGraphicChoices[] = {
     {"frame_pacing", T_FramePacing, {T_PacingVsync, T_PacingFast}, {}, 2, 1, {T_FramePacingDesc0, T_FramePacingDesc1}},
     // (after frame_pacing: no preset touches these)
     {"fps_cap", T_FpsCap, {kLiteral, kLiteral}, {"60", "30"}, 2, 0, {T_FpsCapDesc0, T_FpsCapDesc1}},
-    {"cpu_clock", T_CpuClock, {T_ClockSystem, kLiteral, kLiteral, kLiteral}, {nullptr, "1224 MHz", "1581 MHz", "1785 MHz"},
-     4, 3, {T_CpuClockDesc0, T_CpuClockDesc1}},
-    {"gpu_clock", T_GpuClock, {T_ClockSystem, kLiteral, kLiteral, kLiteral, kLiteral},
-     {nullptr, "384 MHz", "460 MHz", "614 MHz", "768 MHz"}, 5, 0, {T_GpuClockDesc0, T_GpuClockDesc1}},
     {"camera_x", T_CameraX, {T_CamGame, T_CamInverted}, {}, 2, 1, {T_CameraDesc0, T_CameraDesc1}, true},
     {"camera_y", T_CameraY, {T_CamGame, T_CamInverted}, {}, 2, 1, {T_CameraDesc0, T_CameraDesc1}, true},
     {"dynamic_res", T_DynamicRes, {T_On, T_Off}, {}, 2, 0, {T_DynamicResDesc0, T_DynamicResDesc1}},
-    {"render_threads", T_RenderThreads, {T_RenderThreadsOne, T_RenderThreadsTwo}, {}, 2, 1,
-     {T_RenderThreadsDesc0, T_RenderThreadsDesc1}},
     {"upscale", T_Upscale, {T_Off, kLiteral, kLiteral, kLiteral, kLiteral},
      {nullptr, "Bilinear", "Bilinear + Sharpen", "FSR 1 Performance", "FSR 1 Quality"}, 5, 0,
      {T_UpscaleDesc0, T_UpscaleDesc1}},
@@ -293,12 +287,9 @@ enum GraphicIndex : int {
     kGfxFrameskip,
     kGfxFramePacing,
     kGfxFpsCap,
-    kGfxCpuClock,
-    kGfxGpuClock,
     kGfxCameraX,
     kGfxCameraY,
     kGfxDynamicRes,
-    kGfxRenderThreads,
     kGfxUpscale
 };
 
@@ -346,140 +337,16 @@ std::atomic<int> g_resolution[2] = {{0}, {0}};
 std::atomic<uint64_t> g_profileUntil{0};  // ms: the profile runs until then
 std::atomic<bool> g_autoProfile{true};
 // (the defaults, as kGraphicChoices has them, until the settings are read)
-std::atomic<int> g_graphic[kGraphicCount] = {{0}, {0}, {0}, {0}, {0}, {0}, {1}, {1}, {0}, {3}, {0}, {1}, {1}, {0}, {1}, {0}};
+std::atomic<int> g_graphic[kGraphicCount] = {{0}, {0}, {0}, {0}, {0}, {0}, {1}, {1}, {0}, {1}, {1}, {0}, {0}};
 std::atomic<bool> g_traceRequested{false};  // a GX trace of the next frame
 std::atomic<uint64_t> g_controllersAt{0};  // ms: the controller screen from then on (0: not asked)
 std::atomic<uint64_t> g_shotAt{0};          // ms: a screenshot of the first frame after it (0: none)
 
-// ---------- the CPU and GPU clocks (GRAPHIC tab)
-//
-// Testing run 24: battles at 55-60 fps at the stock 1020 MHz, down to 35-50
-// where the render thread (a CPU core of its own) is 85-97% busy; the player's
-// overclock made it smooth. The rates are the console's own table (CPU up to
-// its 1785 MHz boost, GPU up to the docked 768 MHz), set through clkrst (pcv
-// before 8.0.0); the rate found is kept and put back for "System", at exit
-// and when the console is docked or undocked (the system sets its own then,
-// and the chosen ones are set again).
-constexpr uint32_t kCpuRates[] = {0, 1224000000u, 1581000000u, 1785000000u};
-constexpr uint32_t kGpuRates[] = {0, 384000000u, 460800000u, 614400000u, 768000000u};
-uint32_t g_clockOriginal[2] = {0, 0};  // CPU, GPU as found
-bool g_clockTouched[2] = {false, false};
-
-// (A clock manager - sys-clk, Horizon OC - keeps its own targets and sets them
-// back within seconds of anything set behind its back: testing run 27, the GPU
-// asked for 460 MHz shown as stock there. Asking its IPC service for an
-// override from here was tried in builds 34-36 and hung the boot: smGetService
-// on a name that is not there never returned, and held libnx's sm session so
-// that the clkrst call after it waited too - a black screen, runs 28 and 29.
-// Not to be tried again without a service known to be registered. Set the
-// per-game clocks in the manager's own profile.)
-bool clock_rate(int which, uint32_t* get, uint32_t set) {
-    Result rc;
-    if (hosversionAtLeast(8, 0, 0)) {
-        rc = clkrstInitialize();
-        if (R_FAILED(rc)) {
-            return false;
-        }
-        ClkrstSession session;
-        rc = clkrstOpenSession(&session, which == 0 ? PcvModuleId_CpuBus : PcvModuleId_GPU, 3);
-        if (R_SUCCEEDED(rc)) {
-            rc = get ? clkrstGetClockRate(&session, get) : clkrstSetClockRate(&session, set);
-            clkrstCloseSession(&session);
-        }
-        clkrstExit();
-    } else {
-        rc = pcvInitialize();
-        if (R_FAILED(rc)) {
-            return false;
-        }
-        const PcvModule module = which == 0 ? PcvModule_CpuBus : PcvModule_GPU;
-        rc = get ? pcvGetClockRate(module, get) : pcvSetClockRate(module, set);
-        pcvExit();
-    }
-    return R_SUCCEEDED(rc);
-}
-
-// the system's own again: the clock manager's override cleared, or the rate
-// found put back directly
-void release_clock(int which) {
-    clock_rate(which, nullptr, g_clockOriginal[which]);
-}
-
-void apply_clocks() {
-    for (int which = 0; which < 2; ++which) {
-        const int choice = std::clamp(g_graphic[which == 0 ? kGfxCpuClock : kGfxGpuClock].load(std::memory_order_relaxed), 0,
-                                      which == 0 ? 3 : 4);
-        const uint32_t want = which == 0 ? kCpuRates[choice] : kGpuRates[choice];
-        const char* name = which == 0 ? "CPU" : "GPU";
-        if (want == 0) {
-            if (g_clockTouched[which]) {
-                release_clock(which);
-                g_clockTouched[which] = false;
-                log_line("%s clock back to the system's %u MHz", name, g_clockOriginal[which] / 1000000u);
-            }
-            continue;
-        }
-        if (!g_clockTouched[which] && !clock_rate(which, &g_clockOriginal[which], 0)) {
-            log_line("%s clock: not readable, left alone", name);
-            continue;
-        }
-        if (clock_rate(which, nullptr, want)) {
-            g_clockTouched[which] = true;
-            log_line("%s clock %u MHz (the system's %u)", name, want / 1000000u, g_clockOriginal[which] / 1000000u);
-        } else {
-            log_line("%s clock: %u MHz refused", name, want / 1000000u);
-        }
-    }
-}
-
-void restore_clocks() {
-    for (int which = 0; which < 2; ++which) {
-        if (g_clockTouched[which]) {
-            release_clock(which);
-            g_clockTouched[which] = false;
-        }
-    }
-}
-
-// docked or undocked: the system's own rates are set again a moment later;
-// the chosen ones over them after that, against the new defaults
-void report_clocks(const char* when) {
-    for (int which = 0; which < 2; ++which) {
-        uint32_t current = 0;
-        if (clock_rate(which, &current, 0)) {
-            log_line("%s clock %s: %u MHz now", which == 0 ? "CPU" : "GPU", when, current / 1000000u);
-        }
-    }
-}
-
-void watch_clocks(uint64_t now) {
-    // read back once, a few seconds after they were set: whether they stayed
-    static uint64_t verifyAt = 0;
-    if (verifyAt == 0 && (g_clockTouched[0] || g_clockTouched[1])) {
-        verifyAt = now + 4000;
-    }
-    if (verifyAt != 0 && now >= verifyAt) {
-        verifyAt = ~0ull;
-        report_clocks("after 4 s");
-    }
-    static int mode = -1;
-    static uint64_t reapplyAt = 0;
-    static uint64_t nextCheck = 0;
-    if (now < nextCheck) {
-        return;
-    }
-    nextCheck = now + 500;
-    const int current = static_cast<int>(appletGetOperationMode());
-    if (mode >= 0 && current != mode) {
-        reapplyAt = now + 1500;
-    }
-    mode = current;
-    if (reapplyAt != 0 && now >= reapplyAt) {
-        reapplyAt = 0;
-        g_clockTouched[0] = g_clockTouched[1] = false;  // (the system's rates are the new originals)
-        apply_clocks();
-    }
-}
+// (The CPU and GPU clock options were taken out in build 40: a clock manager
+// - sys-clk, Horizon OC - sets its own targets back within seconds of anything
+// set behind its back, runs 27 and 30, and asking its IPC service from here
+// hung the boot, builds 34-36. The game leaves the clocks alone; set them in
+// the manager's own profile.)
 
 constexpr const char* kSettingsPath = WIINX_GAME_PATH("port_settings.ini");
 
@@ -1090,9 +957,6 @@ void change(int delta) {
         s.graphic[gi] = (s.graphic[gi] + delta + count) % count;
         g_graphic[gi].store(s.graphic[gi], std::memory_order_relaxed);
         g.dirty = true;
-        if (gi == kGfxCpuClock || gi == kGfxGpuClock) {
-            apply_clocks();
-        }
         return;
     }
     switch (id) {
@@ -1276,7 +1140,6 @@ void activate(uint64_t now) {
                 save_settings(g.settings);
             }
             log_line("exit chosen in the menu");
-            restore_clocks();
             RuntimeLeave(false);
         }
         break;
@@ -1380,7 +1243,6 @@ void start() {
     for (int gi = 0; gi < kGraphicCount; ++gi) {
         g_graphic[gi].store(g.settings.graphic[gi], std::memory_order_relaxed);
     }
-    apply_clocks();
     // The Capture button: allowed for this title whatever the NRO's host
     // application says ("Unable to take a capture now" otherwise).
     const Result rc = appletSetScreenShotPermission(AppletScreenShotPermission_Enable);
@@ -1820,7 +1682,6 @@ extern "C" bool WiinxPortMenuInput(uint64_t held) {
     start();
     const uint64_t now = now_ms();
     retry_screenshot_permission(now);
-    watch_clocks(now);
     const bool combo = (held & kCombo) == kCombo;
     const bool comboPressed = combo && !g.comboHeld;
     g.comboHeld = combo;
@@ -2069,7 +1930,7 @@ extern "C" uint32_t WiinxPortMenuGraphicsOptions() {
     const uint32_t fsr = upscale == 3 || upscale == 4 ? 1u : 0u;
     return (get(kGfxTexFilter) & 3u) | (get(kGfxAniso) & 7u) << 2 | (get(kGfxTexLod) & 7u) << 5 |
            (get(kGfxFastTextures) & 1u) << 8 | (get(kGfxAntiAlias) & 1u) << 9 | (sharpen & 3u) << 10 | fsr << 12 |
-           (get(kGfxRenderThreads) & 1u) << 13;
+           1u << 13;  // (bit 13: the draw pipe, always on since build 40)
 }
 
 extern "C" bool WiinxPortMenuScreenshotRequested() {
@@ -2595,9 +2456,6 @@ extern "C" int WiinxBootMenu() {
         g.dirty = !save_settings(g.settings);
     }
     log_line("start menu: %s", result == 0 ? "start" : "exit");
-    if (result != 0) {
-        restore_clocks();
-    }
     Basara2SplashRestartClock();
     return result;
 }

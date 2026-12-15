@@ -148,6 +148,30 @@ index 438c68d..7a2c3fb 100644
  
      void LoadCP(std::uint8_t reg, std::uint32_t value);
      std::uint8_t AttrType(std::uint8_t attr) const;  // GX_NONE / DIRECT / INDEX8 / INDEX16
+diff --git a/include/wiinx/format/gx/state.hpp b/include/wiinx/format/gx/state.hpp
+index 203c947..515e061 100644
+--- a/include/wiinx/format/gx/state.hpp
++++ b/include/wiinx/format/gx/state.hpp
+@@ -204,8 +204,17 @@ class State {
+     std::uint32_t mTexInvalidations = 0;
+     std::array<std::uint64_t, 4> mBpWritten{};  // (a register never loaded holds the setters' defaults)
+     static constexpr std::uint32_t kXfShadow = 0x1100;
+-    std::vector<std::uint32_t> mXfRaw = std::vector<std::uint32_t>(kXfShadow);
+-    std::vector<std::uint8_t> mXfWritten = std::vector<std::uint8_t>(kXfShadow);
++    // The XF registers as last loaded, and which were: only ApplyXF's change detection reads them
++    // (the parsing thread). A copy of the State - the draw pipe's, one per batch - leaves them
++    // alone: 22 KB of the 34 KB it copied, 160 ms a second of the parsing thread in a battle
++    // (testing run 32).
++    struct XfShadow {
++        std::vector<std::uint32_t> raw = std::vector<std::uint32_t>(kXfShadow);
++        std::vector<std::uint8_t> written = std::vector<std::uint8_t>(kXfShadow);
++        XfShadow() = default;
++        XfShadow(const XfShadow&) {}
++        XfShadow& operator=(const XfShadow&) { return *this; }
++    } mXfShadow;
+     std::array<float, 6> mViewport{};
+     std::array<float, 6> mProjParams{};
+     bool mProjOrtho = false;
 diff --git a/include/wiinx/format/gx/vertex_stream.hpp b/include/wiinx/format/gx/vertex_stream.hpp
 index deba42a..b7b7485 100644
 --- a/include/wiinx/format/gx/vertex_stream.hpp
@@ -1231,6 +1255,30 @@ index 07dd6bf..908114b 100644
      }
      if (mDraw) {
          mDraw(draw);
+diff --git a/src/format/gx/state.cpp b/src/format/gx/state.cpp
+index 84704bf..9027a99 100644
+--- a/src/format/gx/state.cpp
++++ b/src/format/gx/state.cpp
+@@ -526,7 +526,7 @@ bool State::XfUnchanged(std::uint32_t address, const std::uint32_t* words, std::
+         return false;
+     }
+     for (std::uint32_t i = 0; i < count; ++i) {
+-        if (!mXfWritten[address + i] || mXfRaw[address + i] != words[i]) {
++        if (!mXfShadow.written[address + i] || mXfShadow.raw[address + i] != words[i]) {
+             return false;
+         }
+     }
+@@ -685,8 +685,8 @@ void State::ApplyBP(std::uint32_t value) {
+ void State::ApplyXF(std::uint32_t address, const std::uint32_t* words, std::uint32_t count) {
+     ++mGeneration;
+     for (std::uint32_t i = 0; i < count && address + i < kXfShadow; ++i) {
+-        mXfRaw[address + i] = words[i];
+-        mXfWritten[address + i] = 1;
++        mXfShadow.raw[address + i] = words[i];
++        mXfShadow.written[address + i] = 1;
+     }
+     if (address < 0x1000) {
+         mDirty |= kDirtyXfUniforms;  // matrix and light memory (registers mark themselves)
 diff --git a/src/format/gx/vertex_stream.cpp b/src/format/gx/vertex_stream.cpp
 index 6eaa9e8..fbca656 100644
 --- a/src/format/gx/vertex_stream.cpp
