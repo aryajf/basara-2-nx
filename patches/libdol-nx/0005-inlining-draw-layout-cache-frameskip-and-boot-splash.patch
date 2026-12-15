@@ -2166,7 +2166,7 @@ index 2a8d22c..32ebd17 100644
    }
    if (probing()) {
 diff --git a/src/platform/gpu/gx_native_switch.cpp b/src/platform/gpu/gx_native_switch.cpp
-index 7d88ab2..3cae091 100644
+index 7d88ab2..3d55762 100644
 --- a/src/platform/gpu/gx_native_switch.cpp
 +++ b/src/platform/gpu/gx_native_switch.cpp
 @@ -12,6 +12,7 @@
@@ -2244,7 +2244,7 @@ index 7d88ab2..3cae091 100644
    for (const uint32_t base : {0x80000000u, 0xC0000000u, 0u}) {
      const uint32_t at = physical | base;
      if (physical != 0 && Memory::Contains(at, size)) {
-@@ -115,6 +144,102 @@ const uint8_t* guest_bytes(uint32_t address, uint32_t size) {
+@@ -115,6 +144,113 @@ const uint8_t* guest_bytes(uint32_t address, uint32_t size) {
    return nullptr;
  }
  
@@ -2277,6 +2277,9 @@ index 7d88ab2..3cae091 100644
 +  bool waiting = false;           // (lock) the pipe's thread is asleep for work
 +  std::once_flag started;
 +  std::atomic<uint64_t> ticks{0};  // the pipe's time in draws
++  std::atomic<uint64_t> idleTicks{0};   // the pipe's thread asleep for work
++  std::atomic<uint64_t> claimTicks{0};  // the parser waiting for a free slot
++  std::atomic<uint64_t> fillTicks{0};   // the parser copying the state into a slot
 +  std::atomic<uint32_t> batches{0}, refused{0};
 +} g_pipe;
 +
@@ -2289,10 +2292,14 @@ index 7d88ab2..3cae091 100644
 +  dk::log("gx-native: draw pipe thread started (core 1, priority 0x2F: rc 0x%X)", static_cast<unsigned>(priority));
 +  std::unique_lock<std::mutex> held(g_pipe.lock);
 +  for (;;) {
-+    while (g_pipe.queued == 0) {
-+      g_pipe.waiting = true;
-+      g_pipe.idle.notify_all();
-+      g_pipe.wake.wait(held);
++    if (g_pipe.queued == 0) {
++      const uint64_t asleep = armGetSystemTick();
++      while (g_pipe.queued == 0) {
++        g_pipe.waiting = true;
++        g_pipe.idle.notify_all();
++        g_pipe.wake.wait(held);
++      }
++      g_pipe.idleTicks.fetch_add(armGetSystemTick() - asleep, std::memory_order_relaxed);
 +    }
 +    g_pipe.waiting = false;
 +    DrawJob& job = g_pipe.jobs[g_pipe.head];
@@ -2319,7 +2326,11 @@ index 7d88ab2..3cae091 100644
 +DrawJob& pipe_claim() {
 +  std::call_once(g_pipe.started, [] { new std::thread(pipe_loop); });  // (kept: libnx has no detach)
 +  std::unique_lock<std::mutex> held(g_pipe.lock);
-+  g_pipe.room.wait(held, [] { return g_pipe.queued < kPipeJobs; });
++  if (g_pipe.queued >= kPipeJobs) {
++    const uint64_t waited = armGetSystemTick();
++    g_pipe.room.wait(held, [] { return g_pipe.queued < kPipeJobs; });
++    g_pipe.claimTicks.fetch_add(armGetSystemTick() - waited, std::memory_order_relaxed);
++  }
 +  return g_pipe.jobs[(g_pipe.head + g_pipe.queued) % kPipeJobs];
 +}
 +
@@ -2347,7 +2358,7 @@ index 7d88ab2..3cae091 100644
  struct Renderer;
  void snapshot(Renderer& r, uint32_t draw);  // (below)
  
-@@ -132,6 +257,7 @@ struct Renderer {
+@@ -132,6 +268,7 @@ struct Renderer {
    wiinx::gx::State state;
    wiinx::gx::CommandProcessor::Memory memory = guest_bytes;
    wiinx::gx::CommandProcessor processor{state, memory, [this](const wiinx::gx::Draw& d) { draw(d); }};
@@ -2355,7 +2366,7 @@ index 7d88ab2..3cae091 100644
    std::vector<uint8_t> pending;  // FIFO bytes not yet a whole packet
    bool passOpen = false;
    bool framePass = false;  // the open pass is begin_frame's, on the screen
-@@ -156,6 +282,7 @@ struct Renderer {
+@@ -156,6 +293,7 @@ struct Renderer {
    struct Xfb {
      uint32_t address = 0;
      dk::Texture image;
@@ -2363,7 +2374,7 @@ index 7d88ab2..3cae091 100644
      uint32_t width = 0, height = 0;
      uint32_t used = 0;  // when it was last copied into (for reuse)
    };
-@@ -184,6 +311,16 @@ struct Renderer {
+@@ -184,6 +322,16 @@ struct Renderer {
    uint16_t displayLeft = 0, displayTop = 0, displayWidth = 640, displayHeight = 480;
    dk::Texture depth;
    dk::TextureView depthView;
@@ -2380,7 +2391,7 @@ index 7d88ab2..3cae091 100644
  
    // Draws that share a state, merged into one: a menu makes thousands of tiny
    // draws a frame (a glyph, a button's corner) that differ only in their
-@@ -215,47 +352,65 @@ struct Renderer {
+@@ -215,47 +363,65 @@ struct Renderer {
      }
    }
  
@@ -2461,7 +2472,7 @@ index 7d88ab2..3cae091 100644
        }
        break;
      }
-@@ -308,9 +463,23 @@ struct Renderer {
+@@ -308,9 +474,25 @@ struct Renderer {
      }
      if (!batch.indices.empty()) {
        const Ticks timed{g_timing.gpu};
@@ -2470,6 +2481,7 @@ index 7d88ab2..3cae091 100644
 -           ? counts.batches : counts.refused)++;
 +      if (pipe_enabled()) {
 +        DrawJob& job = pipe_claim();
++        const uint64_t fillStart = armGetSystemTick();
 +        job.state = state;
 +        state.TakeDirty();  // (the copy has what changed since the batch before: this one starts clean)
 +        job.vertices.swap(batch.vertices);
@@ -2478,6 +2490,7 @@ index 7d88ab2..3cae091 100644
 +        job.primitive = batch.primitive;
 +        job.width = width;
 +        job.height = height;
++        g_pipe.fillTicks.fetch_add(armGetSystemTick() - fillStart, std::memory_order_relaxed);
 +        pipe_commit();
 +      } else {
 +        pipe_drain();  // (switched off with batches in flight)
@@ -2488,7 +2501,7 @@ index 7d88ab2..3cae091 100644
      }
      batch.count = 0;
      batch.indices.clear();
-@@ -340,6 +509,12 @@ struct Renderer {
+@@ -340,6 +522,12 @@ struct Renderer {
    }
  
    void draw(const wiinx::gx::Draw& d) {
@@ -2501,7 +2514,7 @@ index 7d88ab2..3cae091 100644
      if (!passOpen) {
        // A frame's first draw opens it: the screen as the EFB, cleared as the
        // copy clear registers say (begin_frame). VI presents it at the copy.
-@@ -388,7 +563,11 @@ struct Renderer {
+@@ -388,7 +576,11 @@ struct Renderer {
      if (batch.vertices.size() < need) {
        batch.vertices.resize(need > batch.vertices.size() * 2 ? need : batch.vertices.size() * 2);
      }
@@ -2514,7 +2527,7 @@ index 7d88ab2..3cae091 100644
        ++counts.refused;
        return;
      }
-@@ -419,8 +598,27 @@ Renderer& renderer() {
+@@ -419,8 +611,27 @@ Renderer& renderer() {
  
  } // namespace
  
@@ -2543,7 +2556,7 @@ index 7d88ab2..3cae091 100644
    return up;
  }
  
-@@ -660,11 +858,13 @@ void draw_overlay(Renderer& r) {
+@@ -660,11 +871,13 @@ void draw_overlay(Renderer& r) {
  
  // The game's own pictures over the finished frame (WiinxPortMenuOverlays): each
  // a texture written again only when its pixels change, put on the screen by the
@@ -2559,7 +2572,7 @@ index 7d88ab2..3cae091 100644
      uint32_t version = 0;
      bool written = false;
    };
-@@ -683,6 +883,7 @@ void draw_port_overlays(Renderer& r) {
+@@ -683,6 +896,7 @@ void draw_port_overlays(Renderer& r) {
      }
      if (!slot.texture.block || slot.texture.width != image.width || slot.texture.height != image.height) {
        if (slot.texture.block) {
@@ -2567,7 +2580,7 @@ index 7d88ab2..3cae091 100644
          dk::destroy(slot.texture);
        }
        slot.texture = dk::create_texture(DkImageFormat_RGBA8_Unorm, image.width, image.height);
-@@ -690,6 +891,7 @@ void draw_port_overlays(Renderer& r) {
+@@ -690,6 +904,7 @@ void draw_port_overlays(Renderer& r) {
        if (!slot.texture.block) {
          continue;
        }
@@ -2575,7 +2588,7 @@ index 7d88ab2..3cae091 100644
      }
      if (!slot.written || slot.version != image.version) {
        dk::write_texture(slot.texture, 0, 0, 0, 0, image.width, image.height, image.pixels,
-@@ -697,6 +899,46 @@ void draw_port_overlays(Renderer& r) {
+@@ -697,6 +912,46 @@ void draw_port_overlays(Renderer& r) {
        slot.version = image.version;
        slot.written = true;
      }
@@ -2622,7 +2635,7 @@ index 7d88ab2..3cae091 100644
      const uint32_t scale = std::max<uint32_t>(image.scale, 1);
      const int32_t x = std::max<int32_t>(image.x, 0), y = std::max<int32_t>(image.y, 0);
      const uint32_t width = std::min<uint32_t>(image.width * scale, r.screen->width - std::min<uint32_t>(x, r.screen->width));
-@@ -720,52 +962,59 @@ void draw_port_overlays(Renderer& r) {
+@@ -720,52 +975,59 @@ void draw_port_overlays(Renderer& r) {
  void copy_display_now(uint32_t address, bool clear) {
    Renderer& r = renderer();
    flush_now();
@@ -2672,11 +2685,6 @@ index 7d88ab2..3cae091 100644
 -      xfb->address = address;
 +    if (!r.passOpen || !r.framePass) {
 +      return;
-+    }
-+    r.send_batch();
-+    pipe_drain();
-+    if (r.snapFrame) {
-+      snapshot(r, 99999);  // (the frame as finished)
      }
 -    xfb->used = ++r.copies;
 -    xfb->width = r.width;
@@ -2684,6 +2692,11 @@ index 7d88ab2..3cae091 100644
 -    if (x1 > x0 && y1 > y0 && xfb->image.block) {
 -      dk::copy_texture(r.efb, 0, DkImageRect{x0, y0, 0, x1 - x0, y1 - y0, 1}, xfb->image, 0,
 -                       DkImageRect{0, 0, 0, r.width, r.height, 1}, /*filter=*/true);
++    r.send_batch();
++    pipe_drain();
++    if (r.snapFrame) {
++      snapshot(r, 99999);  // (the frame as finished)
++    }
 +    dk::end_pass();
 +    // What the display copy takes (GXSetDispCopySrc) stretched over the whole
 +    // screen, as VI stretches the XFB: Mario Kart Wii draws 608x456 of the EFB,
@@ -2726,16 +2739,16 @@ index 7d88ab2..3cae091 100644
      }
    }
    r.clearNext = clear;
-@@ -830,7 +1079,7 @@ void copy_display_now(uint32_t address, bool clear) {
-     dk::log("gx-native: apart: %u strips/fans (merged), %u splits:%s", total.alone, total.split, top);
+@@ -831,6 +1093,8 @@ void copy_display_now(uint32_t address, bool clear) {
      static uint64_t last = armGetSystemTick();
      const uint64_t now = armGetSystemTick();
--    const uint64_t cp = g_timing.cp, gpu = g_timing.gpu;
-+    const uint64_t cp = g_timing.cp, gpu = g_timing.gpu + g_pipe.ticks.exchange(0);
+     const uint64_t cp = g_timing.cp, gpu = g_timing.gpu;
++    const uint64_t pipeDraw = g_pipe.ticks.exchange(0), pipeIdle = g_pipe.idleTicks.exchange(0),
++                   pipeClaim = g_pipe.claimTicks.exchange(0), pipeFill = g_pipe.fillTicks.exchange(0);
      static uint64_t bytesBefore = 0, writesBefore = 0;
      const uint64_t bytes = g_timing.fifoBytes.load(std::memory_order_relaxed);
      const uint64_t writes = g_timing.fifoWrites.load(std::memory_order_relaxed);
-@@ -839,6 +1088,15 @@ void copy_display_now(uint32_t address, bool clear) {
+@@ -839,6 +1103,21 @@ void copy_display_now(uint32_t address, bool clear) {
              static_cast<unsigned long long>(g_timing.presents),
              static_cast<unsigned long long>(ticks_us(g_timing.acquire) / 1000),
              static_cast<unsigned long long>(ticks_us(g_timing.frameDone) / 1000));
@@ -2748,10 +2761,16 @@ index 7d88ab2..3cae091 100644
 +            static_cast<unsigned long long>(ticks_us(g_timing.byKind[5]) / 1000),
 +            static_cast<unsigned long long>(g_timing.skipped),
 +            static_cast<unsigned long long>(r.processor.TakeSlowLookups()));
++    dk::log("gx-native: pipe: draw thread drew %llu ms, asleep %llu ms; parser waited %llu ms for a free slot, "
++            "%llu ms copying state",
++            static_cast<unsigned long long>(ticks_us(pipeDraw) / 1000),
++            static_cast<unsigned long long>(ticks_us(pipeIdle) / 1000),
++            static_cast<unsigned long long>(ticks_us(pipeClaim) / 1000),
++            static_cast<unsigned long long>(ticks_us(pipeFill) / 1000));
      // (the GPU draws are sent from inside the command processor's run: its own
      // share is the difference)
      dk::log("gx-native: time: last 60 frames in %llu ms; render thread busy %llu ms (commands %llu, GPU draws "
-@@ -869,6 +1127,7 @@ void copy_display_now(uint32_t address, bool clear) {
+@@ -869,6 +1148,7 @@ void copy_display_now(uint32_t address, bool clear) {
        stats.presents = static_cast<uint32_t>(g_timing.presents);
        stats.acquireWaitUs = static_cast<uint32_t>(ticks_us(g_timing.acquire));
        stats.gpuWaitUs = static_cast<uint32_t>(ticks_us(g_timing.frameDone));
@@ -2759,7 +2778,7 @@ index 7d88ab2..3cae091 100644
        WiinxPortMenuRenderStats(&stats);
      }
      last = now;
-@@ -877,6 +1136,8 @@ void copy_display_now(uint32_t address, bool clear) {
+@@ -877,6 +1157,8 @@ void copy_display_now(uint32_t address, bool clear) {
      g_timing.cp = g_timing.gpu = g_timing.busy = 0;
      g_timing.acquire = g_timing.frameDone = g_timing.presents = 0;
      g_timing.lists = g_timing.listBytes = 0;
@@ -2768,7 +2787,7 @@ index 7d88ab2..3cae091 100644
      std::fill(r.splits.begin(), r.splits.end(), 0u);
      total = {};
    }
-@@ -895,10 +1156,17 @@ void present_now(uint32_t address) {
+@@ -895,10 +1177,17 @@ void present_now(uint32_t address) {
    if (!initialize()) {
      return;
    }
@@ -2786,7 +2805,7 @@ index 7d88ab2..3cae091 100644
      dk::end_pass();
    }
    ++g_timing.presents;
-@@ -915,15 +1183,19 @@ void present_now(uint32_t address) {
+@@ -915,15 +1204,19 @@ void present_now(uint32_t address) {
      std::fclose(r.trace);
      r.trace = nullptr;
    }
@@ -2810,7 +2829,7 @@ index 7d88ab2..3cae091 100644
      // The game's own screenshot (WiinxPortMenuScreenshotRequested): the XFB
      // read back as drawn, before the frame counter and menu go over it. The
      // queue is waited for here, once - a hitch of a frame or two.
-@@ -953,9 +1225,13 @@ void present_now(uint32_t address) {
+@@ -953,9 +1246,13 @@ void present_now(uint32_t address) {
    }
    draw_overlay(r);
    draw_port_overlays(r);
@@ -2825,7 +2844,7 @@ index 7d88ab2..3cae091 100644
      dk::gx_frame_done();
    }
    r.screen = nullptr;
-@@ -989,6 +1265,7 @@ void snapshot(Renderer& r, uint32_t draw) {
+@@ -989,6 +1286,7 @@ void snapshot(Renderer& r, uint32_t draw) {
      return;
    }
    r.send_batch();
@@ -2833,7 +2852,7 @@ index 7d88ab2..3cae091 100644
    dk::end_pass();
    dk::Texture& image = r.snapTextures[r.snaps.size()];
    if (!image.block) {
-@@ -1027,6 +1304,9 @@ void copy_tex_now(uint32_t address, uint16_t left, uint16_t top, uint16_t srcWid
+@@ -1027,6 +1325,9 @@ void copy_tex_now(uint32_t address, uint16_t left, uint16_t top, uint16_t srcWid
                    uint16_t width, uint16_t height, bool clear, uint32_t format, const uint8_t* vfilter) {
    Renderer& r = renderer();
    flush_now();
@@ -2843,7 +2862,7 @@ index 7d88ab2..3cae091 100644
    if (!r.passOpen) {
      begin_frame();  // a copy of an EFB nothing was drawn into yet: its clear
    }
-@@ -1034,6 +1314,7 @@ void copy_tex_now(uint32_t address, uint16_t left, uint16_t top, uint16_t srcWid
+@@ -1034,6 +1335,7 @@ void copy_tex_now(uint32_t address, uint16_t left, uint16_t top, uint16_t srcWid
      return;
    }
    r.send_batch();  // what it copies includes every draw before it
@@ -2851,7 +2870,7 @@ index 7d88ab2..3cae091 100644
    // The copy reads what the pass drew, so the pass ends first, and reopens on
    // the same image afterwards - kept, or cleared as the copy asks.
    dk::end_pass();
-@@ -1138,6 +1419,8 @@ void copy_tex_now(uint32_t address, uint16_t left, uint16_t top, uint16_t srcWid
+@@ -1138,6 +1440,8 @@ void copy_tex_now(uint32_t address, uint16_t left, uint16_t top, uint16_t srcWid
  // what was being read. The frame's end lets one frame be in flight at most.
  constexpr bool kThreaded = true;
  constexpr bool kDrawDoneWaits = true;
@@ -2860,7 +2879,7 @@ index 7d88ab2..3cae091 100644
  
  namespace {
  struct Packet {
-@@ -1150,10 +1433,44 @@ struct Packet {
+@@ -1150,10 +1454,44 @@ struct Packet {
    uint8_t vfilter[7] = {};
  };
  
@@ -2906,7 +2925,7 @@ index 7d88ab2..3cae091 100644
    std::vector<std::vector<uint8_t>> spare;  // byte buffers handed back, for reuse
    bool busy = false;
    uint64_t framesQueued = 0, framesDone = 0;
-@@ -1164,6 +1481,10 @@ struct RenderThread {
+@@ -1164,6 +1502,10 @@ struct RenderThread {
    uint32_t gameWaiting = 0;
    std::vector<uint8_t> pending;  // (game thread only) bytes not queued yet
    std::once_flag started;
@@ -2917,7 +2936,7 @@ index 7d88ab2..3cae091 100644
  } g_thread;
  
  void run(Packet& p) {
-@@ -1187,20 +1508,47 @@ void loop() {
+@@ -1187,20 +1529,47 @@ void loop() {
    std::unique_lock<std::mutex> held(g_thread.lock);
    for (;;) {
      g_thread.renderWaiting = true;
@@ -2967,7 +2986,7 @@ index 7d88ab2..3cae091 100644
      }
      // (a frame queues hundreds of packets - one before every display list
      // called - so the pool is deep enough that the game thread rarely
-@@ -1217,13 +1565,20 @@ void loop() {
+@@ -1217,13 +1586,20 @@ void loop() {
    }
  }
  
@@ -2990,7 +3009,7 @@ index 7d88ab2..3cae091 100644
      wake = g_thread.renderWaiting;
    }
    // (a render thread not asleep looks at the queue again before it sleeps:
-@@ -1234,7 +1589,23 @@ void push(Packet&& p) {
+@@ -1234,7 +1610,23 @@ void push(Packet&& p) {
  }
  
  // what the game thread wrote since the last packet, as a packet
@@ -3014,7 +3033,7 @@ index 7d88ab2..3cae091 100644
    if (g_thread.pending.empty()) {
      return;
    }
-@@ -1269,6 +1640,20 @@ extern "C" bool WiinxGxRenderIdle() {
+@@ -1269,6 +1661,20 @@ extern "C" bool WiinxGxRenderIdle() {
    return g_thread.queue.empty() && !g_thread.busy;
  }
  
@@ -3035,7 +3054,7 @@ index 7d88ab2..3cae091 100644
  namespace {
  void wait_idle() {
    std::unique_lock<std::mutex> held(g_thread.lock);
-@@ -1285,8 +1670,24 @@ void write(const uint8_t* data, size_t size) {
+@@ -1285,8 +1691,24 @@ void write(const uint8_t* data, size_t size) {
    }
    g_timing.fifoBytes.store(g_timing.fifoBytes.load(std::memory_order_relaxed) + size, std::memory_order_relaxed);
    g_timing.fifoWrites.store(g_timing.fifoWrites.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
@@ -3062,7 +3081,7 @@ index 7d88ab2..3cae091 100644
      push_bytes();
    }
  }
-@@ -1387,12 +1788,18 @@ void end_frame(uint32_t xfb) {
+@@ -1387,12 +1809,18 @@ void end_frame(uint32_t xfb) {
    p.kind = Packet::Kind::EndFrame;
    p.a = xfb;
    push(std::move(p));
@@ -3083,7 +3102,7 @@ index 7d88ab2..3cae091 100644
    --g_thread.gameWaiting;
  }
  
-@@ -1400,8 +1807,10 @@ wiinx::gx::State& state() { return renderer().state; }
+@@ -1400,8 +1828,10 @@ wiinx::gx::State& state() { return renderer().state; }
  
  Counts take_counts() {
    Renderer& r = renderer();
