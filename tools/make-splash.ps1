@@ -1,7 +1,7 @@
 # Splash screen NRO dari gambar apa pun: dipotong ke 16:9, diubah ke
 # 1280x720, disimpan sebagai piksel RGBA8 mentah (baris atas dulu) - yang
 # dibaca switch/basara2-nx/native/basara2_splash.cpp dari
-# sdmc:/wii-nx/games/basara2-nx/splash.rgba. Tampil sejak boot (menggantikan
+# sdmc:/switch/basara2-nx/splash.rgba. Tampil sejak boot (menggantikan
 # teks GITHUB | NX-MOD | WII-NX), selama game memuat, dan menggantikan layar
 # strap Wii.
 #

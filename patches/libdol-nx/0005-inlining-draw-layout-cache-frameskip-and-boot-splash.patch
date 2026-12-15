@@ -19,6 +19,31 @@ index 9bc3159..0568b5e 100644
  endfunction()
  
  # ---------------------------------------------------------------------------
+diff --git a/cmake/game/CMakeLists.txt b/cmake/game/CMakeLists.txt
+index d191bf5..a15297c 100644
+--- a/cmake/game/CMakeLists.txt
++++ b/cmake/game/CMakeLists.txt
+@@ -258,6 +258,20 @@ if (TARGET WiiCompiled)
+     # shader compiler overflows the default.
+     target_link_libraries(WiiCompiled PRIVATE -Wl,--wrap=pthread_create)
+ 
++    # A game's own extra libraries from devkitPro's portlibs (basara2-nx's start
++    # menu: libcurl and mbedTLS for its update check, mpg123 for its music), one
++    # per line in the project's link_libraries.txt, with the portlibs headers
++    # for its natives (built in wiinx_app).
++    if (EXISTS "${WIINX_GAME_DIR}/link_libraries.txt")
++        file(STRINGS "${WIINX_GAME_DIR}/link_libraries.txt" _wiinx_game_libraries REGEX "^[^#]")
++        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${WIINX_GAME_DIR}/link_libraries.txt")
++        target_link_libraries(WiiCompiled PRIVATE ${_wiinx_game_libraries})
++        if (TARGET wiinx_app)
++            target_include_directories(wiinx_app PRIVATE "$ENV{DEVKITPRO}/portlibs/switch/include")
++        endif ()
++        message(STATUS "libdol-nx: the game links ${_wiinx_game_libraries}")
++    endif ()
++
+     # The folder the game is copied to on the SD card names it, so the runtime
+     # finds its own config, disc, caches and logs.
+ 
 diff --git a/include/wiinx/format/gx/command.hpp b/include/wiinx/format/gx/command.hpp
 index 438c68d..46b1908 100644
 --- a/include/wiinx/format/gx/command.hpp
@@ -115,7 +140,7 @@ index deba42a..646cc63 100644
 +
  }  // namespace wiinx::gx
 diff --git a/src/app/main.cpp b/src/app/main.cpp
-index 0ee4922..198017b 100644
+index 0ee4922..11225af 100644
 --- a/src/app/main.cpp
 +++ b/src/app/main.cpp
 @@ -882,6 +882,13 @@ void WriteCrashArtifacts(std::string_view reason, std::string_view extraDetails,
@@ -270,7 +295,44 @@ index 0ee4922..198017b 100644
  }
  
  // Sends the ring oldest-first over UDP only (the console may be wedged; a file
-@@ -2063,11 +2150,6 @@ void SwitchWatchdogMain(void*) {
+@@ -2022,13 +2109,35 @@ void PcSampleGx() noexcept {
+     ++g_pcGxSampleCount;
+ }
+ 
++// Each profile of a run in a file of its own: pcsamples.bin, then
++// pcsamples_2.bin and on (a game may start several - a battle, a loading
++// screen, a movie - and the second used to overwrite the first).
++int g_pcSession = 0;
++
+ void PcSampleFlush(uint64_t nowMs) noexcept {
+     if (g_pcSampleFile == nullptr) {
+-        g_pcSampleFile = std::fopen(WIINX_GAME_PATH("logs/pcsamples.bin"), "wb");
++        if (g_pcSession == 0) {
++            for (int stale = 2; stale <= 9; ++stale) {
++                char old[96];
++                std::snprintf(old, sizeof(old), WIINX_GAME_PATH("logs/pcsamples_%d.bin"), stale);
++                std::remove(old);
++            }
++        }
++        ++g_pcSession;
++        char path[96];
++        if (g_pcSession == 1) {
++            std::snprintf(path, sizeof(path), "%s", WIINX_GAME_PATH("logs/pcsamples.bin"));
++        } else {
++            std::snprintf(path, sizeof(path), WIINX_GAME_PATH("logs/pcsamples_%d.bin"), g_pcSession);
++        }
++        g_pcSampleFile = std::fopen(path, "wb");
+         if (g_pcSampleFile == nullptr) {
+             g_pcSamplerBroken = true;
+             return;
+         }
++        char line[128];
++        std::snprintf(line, sizeof(line), "[profiler] session %d: %s", g_pcSession, path);
++        SwitchBootLogExternal(line);
+     }
+     const uint32_t marker[2] = {0xFFFFFFFFu, static_cast<uint32_t>(nowMs)};
+     std::fwrite(marker, sizeof(marker), 1, g_pcSampleFile);
+@@ -2063,11 +2172,6 @@ void SwitchWatchdogMain(void*) {
              if (g_switchWatchStop.load(std::memory_order_acquire)) {
                  return;
              }
@@ -282,7 +344,7 @@ index 0ee4922..198017b 100644
              // Plain globals on Switch (see mkw_thread_local.h), so the watchdog
              // can read the main thread's values directly.
              ProfileSample(*const_cast<const volatile uint32_t*>(&RecompMod::g_currentTranslatedExecutionAddress),
-@@ -2079,12 +2161,29 @@ void SwitchWatchdogMain(void*) {
+@@ -2079,12 +2183,29 @@ void SwitchWatchdogMain(void*) {
                  PcSample();
                  PcSampleGx();
              }
@@ -312,6 +374,130 @@ index 0ee4922..198017b 100644
              // (off unless profiling: each sample pauses the game thread, a
              // thousand times a second - kPcSampler)
              const bool wasLive = pcSamplerLive;
+@@ -2289,6 +2410,10 @@ void StartSwitchHeartbeat() {
+ 
+ #if defined(__SWITCH__)
+ extern "C" void WiinxEarlyHeapCheck(const char* stage) __attribute__((weak));
++// A game's own start menu (basara2-nx: start, settings, update, exit), before
++// its splash and anything heavy: weak, so a game without one starts at once.
++// Nonzero: the player chose to leave - the program ends there.
++extern "C" int WiinxBootMenu() __attribute__((weak));
+ #endif
+ 
+ int RuntimeMain(int argc, char** argv) {
+@@ -2321,6 +2446,10 @@ int RuntimeMain(int argc, char** argv) {
+     }
+     SwitchNetLogInit();
+     StartSwitchWatchdog();
++    if (WiinxBootMenu != nullptr && WiinxBootMenu() != 0) {
++        SwitchBootLogExternal("[boot] exit chosen in the start menu");
++        return 0;
++    }
+     // A game may check its heap around the first big allocation (libnx
+     // console -> nvInitialize -> 8 MiB transfer memory); weak, so a game
+     // that defines nothing is unaffected.
+diff --git a/src/app/switch/switch_layout.cpp b/src/app/switch/switch_layout.cpp
+index 8109cc0..bad8b7b 100644
+--- a/src/app/switch/switch_layout.cpp
++++ b/src/app/switch/switch_layout.cpp
+@@ -4,6 +4,7 @@
+ 
+ #include "switch_layout.h"
+ 
++#include <dirent.h>
+ #include <sys/stat.h>
+ 
+ #include <cstdio>
+@@ -61,31 +62,78 @@ void MoveConfig(const std::string& from, const std::string& to, std::string& sum
+     }
+ }
+ 
++#if !defined(WIINX_SHARED_LAYOUT)
++// Every entry of `from` into `to`, those `to` has not got already; NROs stay
++// (the old one is the player's to delete, the new one is in `to`).
++void MoveEntries(const std::string& from, const std::string& to, std::string& summary) {
++    DIR* directory = opendir(from.c_str());
++    if (directory == nullptr) {
++        return;
++    }
++    // (names first: renaming while reading the folder may skip entries)
++    std::string names[64];
++    int count = 0;
++    while (dirent* entry = readdir(directory)) {
++        const std::string name = entry->d_name;
++        if (name == "." || name == ".." || count == 64) {
++            continue;
++        }
++        if (name.size() > 4 && name.compare(name.size() - 4, 4, ".nro") == 0) {
++            continue;
++        }
++        names[count++] = name;
++    }
++    closedir(directory);
++    for (int index = 0; index < count; ++index) {
++        Move(from + "/" + names[index], to + "/" + names[index], summary);
++    }
++}
++#endif
++
+ }  // namespace
+ 
+ std::string MigrateLegacy() {
++    std::string summary;
++#if !defined(WIINX_SHARED_LAYOUT)
++    // sdmc:/wii-nx/ (the shared layout) to this game's one folder, before the
++    // new folders are made: a folder made here empty would stop its move.
++    MakeDirectory(kRoot);
++    if (Exists(kSharedRoot)) {
++        MakeDirectory(kSystemDir);
++        MoveEntries(std::string(kSharedRoot) + "/system", kSystemDir, summary);
++        MakeDirectory(kConfigDir);
++        MoveEntries(std::string(kSharedRoot) + "/config", kConfigDir, summary);
++        MoveEntries(kSharedGameDir, kGameDir, summary);
++        if (!summary.empty()) {
++            summary = "moved from " + std::string(kSharedRoot) + ":" + summary;
++        }
++    }
++#endif
+     MakeDirectory(kRoot);
+-    MakeDirectory(kConfigDir);
+     MakeDirectory(kSystemDir);
++    MakeDirectory(kConfigDir);
+     MakeDirectory(kGamesDir);
+     MakeDirectory(kGameDir);
+ 
+-    std::string summary;
++    std::string legacySummary;
+     if (Exists(kLegacyDir)) {
+         const std::string legacy = kLegacyDir;
+-        Move(legacy + "/NAND", System("nand"), summary);
+-        Move(legacy + "/wii_bootstrap", System("bootstrap"), summary);
+-        Move(legacy + "/dsp_coef.bin", System("dsp_coef.bin"), summary);
+-        Move(legacy + "/loghost.txt", Config("loghost.txt"), summary);
+-        Move(legacy + "/DATA", Game(kDiscDirName), summary);
+-        Move(legacy + "/Cache", Game(kCacheDirName), summary);
+-        Move(legacy + "/initial_pipeline_cache.db", Game("cache/initial_pipeline_cache.db"), summary);
+-        MoveConfig(legacy + "/Config.toml", Game(kConfigFileName), summary);
++        Move(legacy + "/NAND", System("nand"), legacySummary);
++        Move(legacy + "/wii_bootstrap", System("bootstrap"), legacySummary);
++        Move(legacy + "/dsp_coef.bin", System("dsp_coef.bin"), legacySummary);
++        Move(legacy + "/loghost.txt", Config("loghost.txt"), legacySummary);
++        Move(legacy + "/DATA", Game(kDiscDirName), legacySummary);
++        Move(legacy + "/Cache", Game(kCacheDirName), legacySummary);
++        Move(legacy + "/initial_pipeline_cache.db", Game("cache/initial_pipeline_cache.db"), legacySummary);
++        MoveConfig(legacy + "/Config.toml", Game(kConfigFileName), legacySummary);
+     }
+ 
+     MakeDirectory(Game(kCacheDirName));
+     MakeDirectory(Game(kLogsDirName));
+-    return summary.empty() ? std::string{} : "moved from " + std::string(kLegacyDir) + ":" + summary;
++    if (!legacySummary.empty()) {
++        summary += (summary.empty() ? "" : "; ") + ("moved from " + std::string(kLegacyDir) + ":" + legacySummary);
++    }
++    return summary;
+ }
+ 
+ }  // namespace SwitchLayout
 diff --git a/src/cpu/include/isa/ppc_isa_float.h b/src/cpu/include/isa/ppc_isa_float.h
 index 592098a..db60fd7 100644
 --- a/src/cpu/include/isa/ppc_isa_float.h
@@ -515,6 +701,68 @@ index 9e1b486..f060d5d 100644
      [[unlikely]] WriteResolvedFallbackFloat64(a, v);
  }
  
+diff --git a/src/cpu/include/switch_layout.h b/src/cpu/include/switch_layout.h
+index 3948400..3f6f390 100644
+--- a/src/cpu/include/switch_layout.h
++++ b/src/cpu/include/switch_layout.h
+@@ -42,19 +42,50 @@
+ #define WIINX_GAME_SHELF "games"
+ #endif
+ 
++// The shared layout above, for several games on one emulated Wii: a build that
++// defines WIINX_SHARED_LAYOUT. Otherwise (basara2-nx) a game keeps everything in
++// one folder beside its one NRO, in the homebrew menu's own folder:
++//
++//   sdmc:/switch/<game>/
++//     <game>.nro
++//     disc/  cache/  logs/  config.toml  (and the game's own files)
++//     system/                  the emulated Wii: nand/, bootstrap/, dsp_coef.bin
++//       config/                loghost.txt, <library>.toml
++//
++// MigrateLegacy() moves a sdmc:/wii-nx/ install of the same game into it once
++// (renames on the same card: nothing is copied).
++#if defined(WIINX_SHARED_LAYOUT)
++#define WIINX_SD_ROOT "sdmc:/wii-nx"
++#define WIINX_SD_GAME WIINX_SD_ROOT "/" WIINX_GAME_SHELF "/" WIINX_GAME_DIR
++#define WIINX_SD_SYSTEM WIINX_SD_ROOT "/system"
++#define WIINX_SD_CONFIG WIINX_SD_ROOT "/config"
++#define WIINX_SD_GAMES WIINX_SD_ROOT "/" WIINX_GAME_SHELF
++#else
++#define WIINX_SD_ROOT "sdmc:/switch/" WIINX_GAME_DIR
++#define WIINX_SD_GAME WIINX_SD_ROOT
++#define WIINX_SD_SYSTEM WIINX_SD_ROOT "/system"
++#define WIINX_SD_CONFIG WIINX_SD_SYSTEM "/config"
++#define WIINX_SD_GAMES WIINX_SD_ROOT
++#endif
++
+ // Compile-time path literals, for code that must not allocate (boot, crash and
+ // watchdog logging).
+-#define WIINX_GAME_PATH(relative) "sdmc:/wii-nx/" WIINX_GAME_SHELF "/" WIINX_GAME_DIR "/" relative
+-#define WIINX_CONFIG_PATH(relative) "sdmc:/wii-nx/config/" relative
++#define WIINX_GAME_PATH(relative) WIINX_SD_GAME "/" relative
++#define WIINX_CONFIG_PATH(relative) WIINX_SD_CONFIG "/" relative
+ 
+ namespace SwitchLayout {
+ 
+-inline constexpr const char* kRoot = "sdmc:/wii-nx";
+-inline constexpr const char* kConfigDir = "sdmc:/wii-nx/config";
+-inline constexpr const char* kSystemDir = "sdmc:/wii-nx/system";
+-inline constexpr const char* kGamesDir = "sdmc:/wii-nx/" WIINX_GAME_SHELF;
+-inline constexpr const char* kGameDir = "sdmc:/wii-nx/" WIINX_GAME_SHELF "/" WIINX_GAME_DIR;
++inline constexpr const char* kRoot = WIINX_SD_ROOT;
++inline constexpr const char* kConfigDir = WIINX_SD_CONFIG;
++inline constexpr const char* kSystemDir = WIINX_SD_SYSTEM;
++inline constexpr const char* kGamesDir = WIINX_SD_GAMES;
++inline constexpr const char* kGameDir = WIINX_SD_GAME;
+ inline constexpr const char* kLegacyDir = "sdmc:/WiiCompiled";
++#if !defined(WIINX_SHARED_LAYOUT)
++// the shared layout's folders, moved from once (MigrateLegacy)
++inline constexpr const char* kSharedRoot = "sdmc:/wii-nx";
++inline constexpr const char* kSharedGameDir = "sdmc:/wii-nx/" WIINX_GAME_SHELF "/" WIINX_GAME_DIR;
++#endif
+ 
+ inline constexpr const char* kConfigFileName = "config.toml";
+ inline constexpr const char* kDiscDirName = "disc";
 diff --git a/src/cpu/memory.cpp b/src/cpu/memory.cpp
 index 1068413..54cbbcf 100644
 --- a/src/cpu/memory.cpp
@@ -1024,6 +1272,85 @@ index 6eaa9e8..1ab59ea 100644
  }
  
  }  // namespace wiinx::gx
+diff --git a/src/platform/audio/audio_backend.cpp b/src/platform/audio/audio_backend.cpp
+index 5edb72b..4e9a354 100644
+--- a/src/platform/audio/audio_backend.cpp
++++ b/src/platform/audio/audio_backend.cpp
+@@ -33,6 +33,13 @@ constexpr uint32_t kSwitchAudioBufferSamples = kSwitchAudioBufferBytes / sizeof(
+ // Eight 4 KiB buffers: 512 stereo frames each, about 128 ms at 32 kHz.
+ constexpr uint32_t kSwitchAudioBufferCount = 8;
+ constexpr int kSwitchVoiceId = 0;
++// A buffer that starts after the renderer ran dry (the game fell behind real
++// time) is faded in over this many frames (2 ms at 32 kHz) instead of
++// starting with a step from silence: the click heard as crackle.
++constexpr uint32_t kUnderrunFadeFrames = 64;
++// Counted for the [audio] report (AudioStatsTick).
++std::atomic<uint64_t> g_audioUnderruns{0};
++std::atomic<uint64_t> g_audioRingFull{0};
+ 
+ // The mempool has to be page-aligned and a whole number of pages; this is both.
+ alignas(0x1000) int16_t s_audioSampleData[kSwitchAudioBufferCount][kSwitchAudioBufferSamples];
+@@ -408,6 +415,7 @@ bool AudioBackend::AppendSamplesLocked(const int16_t* samples, size_t sampleCoun
+                 // than overwrite audio the renderer is reading - but report
+                 // success, because the caller treats false as "this DMA buffer
+                 // is unreadable" and disables audio for the rest of the run.
++                g_audioRingFull.fetch_add(1, std::memory_order_relaxed);
+                 return true;
+             }
+         }
+@@ -428,6 +436,29 @@ bool AudioBackend::AppendSamplesLocked(const int16_t* samples, size_t sampleCoun
+         wave.start_sample_offset = 0;
+         wave.end_sample_offset =
+             static_cast<s32>(m_nxWriteBytes / (sizeof(int16_t) * m_channels));
++        if (loggedFirstSubmit) {
++            audrvUpdate(&s_audioDriver);
++            bool inFlight = false;
++            for (uint32_t i = 0; i < kSwitchAudioBufferCount; ++i) {
++                const AudioDriverWaveBufState state = s_waveBufs[i].state;
++                inFlight = inFlight || (i != m_nxWriteSlot && (state == AudioDriverWaveBufState_Waiting ||
++                                                                state == AudioDriverWaveBufState_Queued ||
++                                                                state == AudioDriverWaveBufState_Playing));
++            }
++            if (!inFlight) {
++                g_audioUnderruns.fetch_add(1, std::memory_order_relaxed);
++                int16_t* data = s_audioSampleData[m_nxWriteSlot];
++                const uint32_t channels = m_channels != 0 ? m_channels : 2;
++                const uint32_t frames = std::min<uint32_t>(kUnderrunFadeFrames, m_nxWriteBytes / (sizeof(int16_t) * channels));
++                for (uint32_t frame = 0; frame < frames; ++frame) {
++                    for (uint32_t c = 0; c < channels; ++c) {
++                        int16_t& sample = data[frame * channels + c];
++                        sample = static_cast<int16_t>(static_cast<int32_t>(sample) * static_cast<int32_t>(frame) /
++                                                      static_cast<int32_t>(kUnderrunFadeFrames));
++                    }
++                }
++            }
++        }
+         armDCacheFlush(s_audioSampleData[m_nxWriteSlot], m_nxWriteBytes);
+ 
+         if (!audrvVoiceAddWaveBuf(&s_audioDriver, kSwitchVoiceId, &wave)) {
+@@ -487,15 +518,19 @@ void AudioStatsTick(size_t samples, bool dropped) {
+                             std::chrono::steady_clock::now().time_since_epoch())
+                             .count();
+     const int64_t last = g_audioLastReport.load(std::memory_order_relaxed);
+-    if (now - last < 3000 || !SwitchDevLoggingEnabled()) {
++    // (every 10 s in a player's log too: crackle is underruns - the renderer
++    // ran dry - or dropped blocks - the queue was full -, and the log says which)
++    if (now - last < (SwitchDevLoggingEnabled() ? 3000 : 10000)) {
+         return;
+     }
+     g_audioLastReport.store(now, std::memory_order_relaxed);
+-    char line[160];
+-    std::snprintf(line, sizeof(line), "[audio] pushes=%llu samples=%llu dropped=%llu peak=%d",
++    char line[192];
++    std::snprintf(line, sizeof(line), "[audio] pushes=%llu samples=%llu dropped=%llu ring-full=%llu underruns=%llu peak=%d",
+                   static_cast<unsigned long long>(g_audioPushes.load(std::memory_order_relaxed)),
+                   static_cast<unsigned long long>(g_audioSamples.load(std::memory_order_relaxed)),
+                   static_cast<unsigned long long>(g_audioDropped.load(std::memory_order_relaxed)),
++                  static_cast<unsigned long long>(g_audioRingFull.load(std::memory_order_relaxed)),
++                  static_cast<unsigned long long>(g_audioUnderruns.load(std::memory_order_relaxed)),
+                   static_cast<int>(g_audioPeak.exchange(0, std::memory_order_relaxed)));
+     SwitchBootLogExternal(line);
+ }
 diff --git a/src/platform/gpu/dk.h b/src/platform/gpu/dk.h
 index 61e47aa..89b166f 100644
 --- a/src/platform/gpu/dk.h
@@ -1409,7 +1736,7 @@ index 2a8d22c..6a1e730 100644
    }
    if (probing()) {
 diff --git a/src/platform/gpu/gx_native_switch.cpp b/src/platform/gpu/gx_native_switch.cpp
-index 7d88ab2..e04dedf 100644
+index 7d88ab2..6763e49 100644
 --- a/src/platform/gpu/gx_native_switch.cpp
 +++ b/src/platform/gpu/gx_native_switch.cpp
 @@ -12,6 +12,7 @@
@@ -1809,7 +2136,22 @@ index 7d88ab2..e04dedf 100644
      // The game's own screenshot (WiinxPortMenuScreenshotRequested): the XFB
      // read back as drawn, before the frame counter and menu go over it. The
      // queue is waited for here, once - a hitch of a frame or two.
-@@ -1027,6 +1165,9 @@ void copy_tex_now(uint32_t address, uint16_t left, uint16_t top, uint16_t srcWid
+@@ -953,9 +1091,13 @@ void present_now(uint32_t address) {
+   }
+   draw_overlay(r);
+   draw_port_overlays(r);
+-  dk::present();
+   {
++    // (the present's own wait counted too: frame_end waits there for the GPU
++    // to finish the frame before last - timed only around gx_frame_done, the
++    // "GPU at frame end" said 2 ms while presents took 19 ms each, testing
++    // run 21)
+     const Ticks timed{g_timing.frameDone};
++    dk::present();
+     dk::gx_frame_done();
+   }
+   r.screen = nullptr;
+@@ -1027,6 +1169,9 @@ void copy_tex_now(uint32_t address, uint16_t left, uint16_t top, uint16_t srcWid
                    uint16_t width, uint16_t height, bool clear, uint32_t format, const uint8_t* vfilter) {
    Renderer& r = renderer();
    flush_now();
@@ -1819,7 +2161,7 @@ index 7d88ab2..e04dedf 100644
    if (!r.passOpen) {
      begin_frame();  // a copy of an EFB nothing was drawn into yet: its clear
    }
-@@ -1138,6 +1279,8 @@ void copy_tex_now(uint32_t address, uint16_t left, uint16_t top, uint16_t srcWid
+@@ -1138,6 +1283,8 @@ void copy_tex_now(uint32_t address, uint16_t left, uint16_t top, uint16_t srcWid
  // what was being read. The frame's end lets one frame be in flight at most.
  constexpr bool kThreaded = true;
  constexpr bool kDrawDoneWaits = true;
@@ -1828,7 +2170,53 @@ index 7d88ab2..e04dedf 100644
  
  namespace {
  struct Packet {
-@@ -1164,6 +1307,10 @@ struct RenderThread {
+@@ -1150,10 +1297,44 @@ struct Packet {
+   uint8_t vfilter[7] = {};
+ };
+ 
++// The queue as a ring of packets allocated once (and doubled when full).
++// A deque allocated a 512-byte node per eight packets on the game thread and
++// freed it on the render thread - dozens a frame, each a malloc whose lock the
++// two threads fought over (testing run 20: 1.1% of the game thread asleep in
++// svcArbitrateLock under malloc).
++class PacketRing {
++public:
++  bool empty() const { return count_ == 0; }
++  Packet& front() { return slots_[head_]; }
++  void pop_front() {
++    head_ = (head_ + 1) & (slots_.size() - 1);
++    --count_;
++  }
++  void push_back(Packet&& p) {
++    if (count_ == slots_.size()) {
++      grow();
++    }
++    slots_[(head_ + count_) & (slots_.size() - 1)] = std::move(p);
++    ++count_;
++  }
++
++private:
++  void grow() {
++    std::vector<Packet> bigger(slots_.empty() ? 4096 : slots_.size() * 2);
++    for (size_t i = 0; i < count_; ++i) {
++      bigger[i] = std::move(slots_[(head_ + i) & (slots_.size() - 1)]);
++    }
++    slots_.swap(bigger);
++    head_ = 0;
++  }
++  std::vector<Packet> slots_;  // (a power of two in size)
++  size_t head_ = 0, count_ = 0;
++};
++
+ struct RenderThread {
+   std::mutex lock;
+   std::condition_variable wake, idle;
+-  std::deque<Packet> queue;
++  PacketRing queue;
+   std::vector<std::vector<uint8_t>> spare;  // byte buffers handed back, for reuse
+   bool busy = false;
+   uint64_t framesQueued = 0, framesDone = 0;
+@@ -1164,6 +1345,10 @@ struct RenderThread {
    uint32_t gameWaiting = 0;
    std::vector<uint8_t> pending;  // (game thread only) bytes not queued yet
    std::once_flag started;
@@ -1839,7 +2227,7 @@ index 7d88ab2..e04dedf 100644
  } g_thread;
  
  void run(Packet& p) {
-@@ -1187,20 +1334,47 @@ void loop() {
+@@ -1187,20 +1372,47 @@ void loop() {
    std::unique_lock<std::mutex> held(g_thread.lock);
    for (;;) {
      g_thread.renderWaiting = true;
@@ -1889,7 +2277,22 @@ index 7d88ab2..e04dedf 100644
      }
      // (a frame queues hundreds of packets - one before every display list
      // called - so the pool is deep enough that the game thread rarely
-@@ -1224,6 +1398,7 @@ void push(Packet&& p) {
+@@ -1217,13 +1429,20 @@ void loop() {
+   }
+ }
+ 
++std::atomic<bool> g_threadStarted{false};
++
+ void push(Packet&& p) {
+-  // (kept for the run rather than detached: libnx has no pthread_detach)
+-  std::call_once(g_thread.started, [] { new std::thread(loop); });
++  // (kept for the run rather than detached: libnx has no pthread_detach;
++  // call_once alone took a mutex at every packet on libnx)
++  if (!g_threadStarted.load(std::memory_order_acquire)) [[unlikely]] {
++    std::call_once(g_thread.started, [] { new std::thread(loop); });
++    g_threadStarted.store(true, std::memory_order_release);
++  }
+   bool wake = false;
    {
      std::lock_guard<std::mutex> held(g_thread.lock);
      g_thread.queue.push_back(std::move(p));
@@ -1897,7 +2300,7 @@ index 7d88ab2..e04dedf 100644
      wake = g_thread.renderWaiting;
    }
    // (a render thread not asleep looks at the queue again before it sleeps:
-@@ -1234,7 +1409,23 @@ void push(Packet&& p) {
+@@ -1234,7 +1453,23 @@ void push(Packet&& p) {
  }
  
  // what the game thread wrote since the last packet, as a packet
@@ -1921,7 +2324,7 @@ index 7d88ab2..e04dedf 100644
    if (g_thread.pending.empty()) {
      return;
    }
-@@ -1269,6 +1460,20 @@ extern "C" bool WiinxGxRenderIdle() {
+@@ -1269,6 +1504,20 @@ extern "C" bool WiinxGxRenderIdle() {
    return g_thread.queue.empty() && !g_thread.busy;
  }
  
@@ -1942,7 +2345,7 @@ index 7d88ab2..e04dedf 100644
  namespace {
  void wait_idle() {
    std::unique_lock<std::mutex> held(g_thread.lock);
-@@ -1285,8 +1490,24 @@ void write(const uint8_t* data, size_t size) {
+@@ -1285,8 +1534,24 @@ void write(const uint8_t* data, size_t size) {
    }
    g_timing.fifoBytes.store(g_timing.fifoBytes.load(std::memory_order_relaxed) + size, std::memory_order_relaxed);
    g_timing.fifoWrites.store(g_timing.fifoWrites.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
@@ -1969,6 +2372,202 @@ index 7d88ab2..e04dedf 100644
      push_bytes();
    }
  }
+@@ -1387,12 +1652,18 @@ void end_frame(uint32_t xfb) {
+   p.kind = Packet::Kind::EndFrame;
+   p.a = xfb;
+   push(std::move(p));
+-  // one frame in flight at most: the game draws the next while this one renders
++  // Two frames in flight at most: the game draws the next while the last two
++  // render. With one, a frame that took the render thread long stopped the
++  // game thread at once, though the render thread was a quarter idle over a
++  // battle (testing run 20: the game thread waited here in 4 of 30 stack
++  // samples). The game's own pacing - the FIFO breakpoint by queue mark and
++  // the draw-sync tokens - still holds it to what the render thread has run.
++  constexpr uint64_t kFramesInFlight = 2;
+   const AtomicTicks timed{g_timing.frameWait};
+   std::unique_lock<std::mutex> held(g_thread.lock);
+   ++g_thread.framesQueued;
+   ++g_thread.gameWaiting;
+-  g_thread.idle.wait(held, [] { return g_thread.framesDone + 1 >= g_thread.framesQueued; });
++  g_thread.idle.wait(held, [] { return g_thread.framesDone + kFramesInFlight >= g_thread.framesQueued; });
+   --g_thread.gameWaiting;
+ }
+ 
+diff --git a/src/platform/input/native_input_switch.cpp b/src/platform/input/native_input_switch.cpp
+index eb07275..74ab6cb 100644
+--- a/src/platform/input/native_input_switch.cpp
++++ b/src/platform/input/native_input_switch.cpp
+@@ -10,6 +10,7 @@
+ 
+ #include <switch.h>
+ 
++#include <cstdio>
+ #include <cstring>
+ 
+ // A game's own settings menu (switch/<game>/native), when it has one: weak, so
+@@ -20,6 +21,10 @@
+ //   the game must see none (the menu open, or its buttons still held).
+ extern "C" uint64_t WiinxPortMenuRemap(int player, uint64_t held) __attribute__((weak));
+ extern "C" bool WiinxPortMenuInput(uint64_t held) __attribute__((weak));
++// - WiinxPortMenuControllers: once, the number of players the player asked
++//   the controller screen for in the menu (0: not asked).
++extern "C" int WiinxPortMenuControllers() __attribute__((weak));
++void SwitchBootLogExternal(const char* text) noexcept;  // (app/main.cpp) boot.log
+ 
+ namespace dol::input {
+ namespace {
+@@ -140,6 +145,76 @@ uint32_t buttons_of(uint64_t held) {
+     return buttons;
+ }
+ 
++
++// One Joy-Con held sideways (a player of its own): its four face buttons are
++// the D-pad's on a left one, and turned a quarter either way, so they and its
++// SL/SR are given the names a full controller has for the same places. (Its
++// stick HID turns itself: the hold type is horizontal, initialize.)
++uint64_t sideways_buttons(Style style, uint64_t held) {
++    if (style != Style::JoyConLeft && style != Style::JoyConRight) {
++        return held;
++    }
++    uint64_t out = held & ~(HidNpadButton_A | HidNpadButton_B | HidNpadButton_X | HidNpadButton_Y | HidNpadButton_Up |
++                            HidNpadButton_Down | HidNpadButton_Left | HidNpadButton_Right | HidNpadButton_L |
++                            HidNpadButton_R | HidNpadButton_LeftSL | HidNpadButton_LeftSR | HidNpadButton_RightSL |
++                            HidNpadButton_RightSR | HidNpadButton_Minus | HidNpadButton_StickR);
++    const auto map = [&](uint64_t from, uint64_t to) {
++        if (held & from) out |= to;
++    };
++    if (style == Style::JoyConLeft) {
++        // stick on the left, buttons on the right: Down is the right-hand
++        // button, Left the bottom, Right the top, Up the left-hand
++        map(HidNpadButton_Down, HidNpadButton_A);
++        map(HidNpadButton_Left, HidNpadButton_B);
++        map(HidNpadButton_Right, HidNpadButton_X);
++        map(HidNpadButton_Up, HidNpadButton_Y);
++        map(HidNpadButton_LeftSL, HidNpadButton_L);
++        map(HidNpadButton_LeftSR, HidNpadButton_R);
++        map(HidNpadButton_Minus, HidNpadButton_Plus);
++    } else {
++        // turned the other way: X is the right-hand button, A the bottom,
++        // Y the top, B the left-hand
++        map(HidNpadButton_X, HidNpadButton_A);
++        map(HidNpadButton_A, HidNpadButton_B);
++        map(HidNpadButton_Y, HidNpadButton_X);
++        map(HidNpadButton_B, HidNpadButton_Y);
++        map(HidNpadButton_RightSL, HidNpadButton_L);
++        map(HidNpadButton_RightSR, HidNpadButton_R);
++        map(HidNpadButton_StickR, HidNpadButton_StickL);
++    }
++    return out;
++}
++
++const char* style_name(Style style) {
++    switch (style) {
++    case Style::Handheld: return "handheld";
++    case Style::ProController: return "Pro Controller";
++    case Style::JoyConPair: return "Joy-Con pair";
++    case Style::JoyConLeft: return "left Joy-Con, sideways";
++    case Style::JoyConRight: return "right Joy-Con, sideways";
++    case Style::Other: return "other";
++    default: return "none";
++    }
++}
++
++// The system's controller screen: pairing Joy-Cons taken off the console,
++// a controller per player, one Joy-Con each sideways. Blocks while it shows.
++// `players` 1: the game lost every controller, any one will do (handheld
++// too); more: the player asked for it in the menu (WiinxPortMenuControllers).
++void show_controllers(int players) {
++    HidLaControllerSupportArg arg;
++    hidLaCreateControllerSupportArg(&arg);
++    arg.hdr.player_count_min = 1;
++    arg.hdr.player_count_max = static_cast<s8>(players);
++    arg.hdr.enable_single_mode = players == 1 ? 1 : 0;
++    HidLaControllerSupportResultInfo result{};
++    const Result rc = hidLaShowControllerSupport(&result, &arg);
++    char line[128];
++    std::snprintf(line, sizeof(line), "[input] controller screen for %d player(s): rc 0x%X, %d player(s) set up", players,
++                  static_cast<unsigned>(rc), static_cast<int>(result.player_count));
++    SwitchBootLogExternal(line);
++}
++
+ const State kNone{};
+ 
+ } // namespace
+@@ -147,6 +222,9 @@ const State kNone{};
+ void initialize() {
+     // every style, so a single Joy-Con held sideways is a pad of its own
+     padConfigureInput(kPlayers, HidNpadStyleSet_NpadStandard);
++    // (a single Joy-Con is held sideways: its stick reads turned to match,
++    // and its buttons are named for that in sideways_buttons)
++    hidSetNpadJoyHoldType(HidNpadJoyHoldType_Horizontal);
+     for (int player = 0; player < kPlayers; player++) {
+         if (player == 0)
+             padInitialize(&g_slots[player].pad, HidNpadIdType_No1, HidNpadIdType_Handheld);
+@@ -174,15 +252,24 @@ void update() {
+         if (tags != slot.style_tags) {
+             slot.style_tags = tags;
+             slot.state.style = style_of(tags);
++            {
++                char line[96];
++                std::snprintf(line, sizeof(line), "[input] player %d: %s", player + 1, style_name(slot.state.style));
++                SwitchBootLogExternal(line);
++            }
+             start_devices(player, slot);
+         }
+         if (slot.state.style == Style::None) {
+             slot.state = State{};
+             continue;
+         }
+-        uint64_t held = padGetButtons(&slot.pad);
++        uint64_t held = sideways_buttons(slot.state.style, padGetButtons(&slot.pad));
+         HidAnalogStickState left = padGetStickPos(&slot.pad, 0);
+         HidAnalogStickState right = padGetStickPos(&slot.pad, 1);
++        if (slot.state.style == Style::JoyConRight) {
++            left = right;  // (its one stick is the player's only stick)
++            right = HidAnalogStickState{};
++        }
+ 
+         heldAll |= held;
+         if (WiinxPortMenuRemap) {
+@@ -207,6 +294,38 @@ void update() {
+         }
+     }
+ 
++    // Every controller gone for a second (Joy-Cons taken off the console, a
++    // controller switched off): the system's controller screen, as a Switch
++    // game shows it - Joy-Cons taken off are not given back to player 1 by
++    // themselves, and the game waited for a controller that never came. And
++    // the menu's own request, for setting up two players or more.
++    {
++        static bool seenOne = false;
++        static uint64_t lostSince = 0;
++        bool any = false;
++        for (const Slot& slot : g_slots) {
++            any = any || slot.state.style != Style::None;
++        }
++        const uint64_t now = armGetSystemTick();
++        if (any) {
++            seenOne = true;
++            lostSince = 0;
++        } else if (seenOne) {
++            if (lostSince == 0) {
++                lostSince = now;
++            } else if (armTicksToNs(now - lostSince) > 1000000000ull) {
++                SwitchBootLogExternal("[input] no controller for a second: the controller screen");
++                show_controllers(1);
++                lostSince = 0;
++            }
++        }
++        if (WiinxPortMenuControllers) {
++            if (const int players = WiinxPortMenuControllers(); players > 0) {
++                show_controllers(players);
++            }
++        }
++    }
++
+     // The port menu open, or its buttons not let go yet: the game reads no
+     // buttons and centred sticks (the style stays, so no pad seems unplugged).
+     if (WiinxPortMenuInput && WiinxPortMenuInput(heldAll)) {
 diff --git a/src/platform/os/os_alarm.cpp b/src/platform/os/os_alarm.cpp
 index d23cf9f..75b3fc0 100644
 --- a/src/platform/os/os_alarm.cpp
@@ -2024,7 +2623,7 @@ index 448f4f7..ee81aa7 100644
      }
  #endif
 diff --git a/src/platform/system/vi.cpp b/src/platform/system/vi.cpp
-index ddff56d..e2d7a1b 100644
+index ddff56d..bf7eb50 100644
 --- a/src/platform/system/vi.cpp
 +++ b/src/platform/system/vi.cpp
 @@ -149,6 +149,12 @@ extern "C" int32_t OS__RestoreInterrupts_801a65d4(int32_t level);
@@ -2059,7 +2658,7 @@ index ddff56d..e2d7a1b 100644
  {
      bool advancedAny = false;
  
-@@ -858,6 +874,25 @@ bool AdvanceDueRetraces(CpuContext* ctx, int maxToProcess, bool serviceAurora)
+@@ -858,6 +874,34 @@ bool AdvanceDueRetraces(CpuContext* ctx, int maxToProcess, bool serviceAurora)
              if (now - target > g_vi.retraceInterval * 4) {
                  target = now;
              }
@@ -2079,13 +2678,22 @@ index ddff56d..e2d7a1b 100644
 +            }
 +            if (s_retraceHeld) {
 +                s_retraceHeld = false;
-+                target = now;
++                // Counted from the held retrace only after a long hold (a frame
++                // that really took longer than a retrace). A short one - the
++                // frame drawn just after the retrace was due, which is every
++                // frame once the render thread waits for the display - keeps
++                // the 60 Hz grid: re-phased each time, every period grew by the
++                // hold, and a pre-battle screen with the game thread 9% busy
++                // ran at 52 fps (testing run 21).
++                if (now - target > g_vi.retraceInterval / 2) {
++                    target = now;
++                }
 +            }
 +#endif
  #if defined(__SWITCH__)
              g_viRetracesFromDeadline.fetch_add(1, std::memory_order_relaxed);
              g_viRetraceLatenessUs.fetch_add(
-@@ -977,12 +1012,33 @@ void VI_HLE_ProcessRetracesDeferred(int maxToProcess) {
+@@ -977,12 +1021,33 @@ void VI_HLE_ProcessRetracesDeferred(int maxToProcess) {
      // point regardless, was a tenth of Sengoku Basara 2 Heroes' game thread in
      // a battle (testing run 10).
      if (const int64_t due = g_viNextRetraceDueNs.load(std::memory_order_relaxed); due != 0) {
@@ -2122,7 +2730,7 @@ index ddff56d..e2d7a1b 100644
      }
  #endif
  
-@@ -998,7 +1054,7 @@ void VI_HLE_ProcessRetracesDeferred(int maxToProcess) {
+@@ -998,7 +1063,7 @@ void VI_HLE_ProcessRetracesDeferred(int maxToProcess) {
      // all recursive Aurora/event work until the native GX call has unwound.
      OS_HLE_BeginDeferredGuestCallbacks();
      try {

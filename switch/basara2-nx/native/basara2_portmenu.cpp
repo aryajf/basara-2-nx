@@ -24,7 +24,7 @@
 // the game. The menu is drawn on the CPU into a picture the renderer lays over
 // each frame (as it is handheld, at 150% docked), with the menu font (or
 // libnx's console font, ASCII, without it); settings live in
-// sdmc:/wii-nx/games/basara2-nx/port_settings.ini.
+// sdmc:/switch/basara2-nx/port_settings.ini.
 //
 // No save states: a guest thread is a host fiber whose stack holds host
 // pointers, and the renderer, audio and DVD keep host-side state of their own,
@@ -54,6 +54,7 @@
 #include <mutex>
 #include <string>
 #include <system_error>
+#include <vector>
 
 void SwitchBootLogExternal(const char* text) noexcept;  // (app/main.cpp) boot.log
 extern "C" void RuntimeLeave(bool restart);              // (platform/os/os_reset.cpp)
@@ -319,6 +320,7 @@ std::atomic<bool> g_autoProfile{true};
 // (the defaults, as kGraphicChoices has them, until the settings are read)
 std::atomic<int> g_graphic[kGraphicCount] = {{0}, {0}, {0}, {0}, {0}, {0}, {1}, {1}};
 std::atomic<bool> g_traceRequested{false};  // a GX trace of the next frame
+std::atomic<uint64_t> g_controllersAt{0};  // ms: the controller screen from then on (0: not asked)
 std::atomic<uint64_t> g_shotAt{0};          // ms: a screenshot of the first frame after it (0: none)
 
 constexpr const char* kSettingsPath = WIINX_GAME_PATH("port_settings.ini");
@@ -530,6 +532,7 @@ enum ItemId : int {
     kEfbNow,
     kResetBinds,
     kLanguageItem,
+    kSetupControllers,
     kGraphic0 = 50,  // + kGraphicChoices index
     kBind0 = 100,    // + target
 };
@@ -695,6 +698,7 @@ int items_of(int tab, int* out) {
             out[count++] = kBind0 + t;
         }
         out[count++] = kResetBinds;
+        out[count++] = kSetupControllers;
         break;
     }
     return count;
@@ -836,6 +840,11 @@ void describe(int id, char* label, char* value, char (*description)[kLineText]) 
         both(T_PresetDesc0, T_PresetDesc1);
         break;
     }
+    case kSetupControllers:
+        text(label, T_SetupControllers);
+        std::snprintf(value, kRowText, "A");
+        both(T_SetupControllersDesc0, T_SetupControllersDesc1);
+        break;
     case kLanguageItem:
         text(label, T_LanguageLabel);
         std::snprintf(value, kRowText, "< %s >", kLanguageNames[std::clamp(s.language, 0, kLanguageCount - 1)]);
@@ -1051,6 +1060,13 @@ void activate(uint64_t now) {
     case kResHandheld:
     case kResDocked:
         change(+1);
+        break;
+    case kSetupControllers:
+        // (after the menu has closed and A is let go: the system's screen
+        // takes the buttons itself)
+        close_menu();
+        g_controllersAt.store(now + 600, std::memory_order_relaxed);
+        log_line("controller screen asked for in the menu");
         break;
     case kScreenshot:
         // (after the menu has left the screen: the shot is the game's frame
@@ -1542,6 +1558,12 @@ std::string screenshot_name() {
 // first one long enough starts the automatic profile and trace (once a run).
 uint32_t g_heavyIntervals = 0;
 bool g_autoProfileDone = false;
+// A loading screen (few draws, the game thread busy for two reports in a
+// row, about four seconds): its own profile, until the battle's draws start
+// or 20 s pass, so the battle's comes after it in a file of its own.
+uint32_t g_loadingIntervals = 0;
+bool g_loadingProfileDone = false;
+bool g_loadingProfileRunning = false;
 
 }  // namespace
 
@@ -1612,17 +1634,51 @@ extern "C" bool WiinxPortMenuInput(uint64_t held) {
 // Render thread.
 extern "C" bool WiinxPortMenuFpsCounter() { return g_fpsMode.load(std::memory_order_relaxed) == 1; }
 
+// Dynamic resolution: the share of the chosen render size (percent) while
+// the GPU is what a screen waits for. Testing run 22: the pre-battle portraits
+// (71 layered draws a frame at 1280x720) kept the GPU 19 ms a frame at 307 MHz,
+// so that screen ran at 52 fps and its movie fell behind its audio. Lowered a
+// step when the render thread waits for the GPU more than 12 ms a present,
+// raised a step when under 5 ms for three reports (WiinxPortMenuRenderStats);
+// the game thread is the limit in battles, so they keep the full size.
+constexpr int kDynamicSteps[] = {100, 75, 55};
+std::atomic<int> g_dynamicStep{0};
+int g_dynamicCalm = 0;
+
+void UpdateDynamicResolution(uint32_t gpuWaitUsPerPresent) {
+    int step = g_dynamicStep.load(std::memory_order_relaxed);
+    const int last = static_cast<int>(sizeof(kDynamicSteps) / sizeof(kDynamicSteps[0])) - 1;
+    if (gpuWaitUsPerPresent > 12000 && step < last) {
+        ++step;
+        g_dynamicCalm = 0;
+    } else if (gpuWaitUsPerPresent < 5000 && step > 0) {
+        if (++g_dynamicCalm >= 3) {
+            --step;
+            g_dynamicCalm = 0;
+        }
+    } else {
+        g_dynamicCalm = 0;
+    }
+    if (step != g_dynamicStep.load(std::memory_order_relaxed)) {
+        g_dynamicStep.store(step, std::memory_order_relaxed);
+        log_line("dynamic resolution %d%% (GPU %u us a frame)", kDynamicSteps[step], gpuWaitUsPerPresent);
+    }
+}
+
 extern "C" bool WiinxPortMenuEfbSize(uint32_t screenWidth, uint32_t screenHeight, uint32_t* width,
                                      uint32_t* height) {
-    (void)screenWidth;
     const int mode = screenHeight >= 1080 ? 1 : 0;
     const Resolution& r = kResolutions[std::clamp(g_resolution[mode].load(std::memory_order_relaxed), 0,
                                                   kResolutionCount - 1)];
-    if (r.width == 0) {
+    const int percent = kDynamicSteps[g_dynamicStep.load(std::memory_order_relaxed)];
+    if (r.width == 0 && percent == 100) {
         return false;
     }
-    *width = r.width;
-    *height = r.height;
+    const uint32_t baseWidth = r.width != 0 ? r.width : screenWidth;
+    const uint32_t baseHeight = r.height != 0 ? r.height : screenHeight;
+    // (even sizes, never under the Wii's own 640x480)
+    *width = std::max<uint32_t>(640, (baseWidth * static_cast<uint32_t>(percent) / 100) & ~1u);
+    *height = std::max<uint32_t>(480, (baseHeight * static_cast<uint32_t>(percent) / 100) & ~1u);
     return true;
 }
 
@@ -1663,10 +1719,37 @@ extern "C" void WiinxPortMenuRenderStats(const WiinxRenderStats* stats) {
         g_stats.efbHeight = stats->efbHeight;
         const uint32_t presents = std::max<uint32_t>(stats->presents, 1);
         g_stats.gpuWaitUsPerFrame = stats->gpuWaitUs / presents;
+        if (stats->presents >= 20) {
+            UpdateDynamicResolution(stats->gpuWaitUs / presents);
+        }
         g_stats.screenWaitUsPerFrame = stats->acquireWaitUs / presents;
         g_stats.skipped = stats->skipped;
     }
     g_statsVersion.fetch_add(1, std::memory_order_release);
+    const uint32_t drawsPerFrame = stats->draws / frames;
+    if (g_autoProfile.load(std::memory_order_relaxed) && !g_loadingProfileDone && !Basara2SplashShown()) {
+        uint32_t idlePct;
+        {
+            std::lock_guard<std::mutex> lock(g_statsLock);
+            idlePct = g_stats.gameIdlePct;
+        }
+        g_loadingIntervals = drawsPerFrame < 800 && idlePct < 15 ? g_loadingIntervals + 1 : 0;
+        const uint64_t now = now_ms();
+        if (g_loadingIntervals >= 2 && now >= g_profileUntil.load(std::memory_order_relaxed)) {
+            g_loadingProfileDone = true;
+            g_loadingProfileRunning = true;
+            g_profileUntil.store(now + 20000, std::memory_order_relaxed);
+            log_line("loading screen (%u draws a frame, game thread %u%% idle): automatic profile", drawsPerFrame, idlePct);
+        }
+    }
+    if (g_loadingProfileRunning) {
+        const uint64_t now = now_ms();
+        if (drawsPerFrame >= 2500 && now < g_profileUntil.load(std::memory_order_relaxed)) {
+            g_profileUntil.store(now, std::memory_order_relaxed);
+            log_line("loading profile ended: the battle's draws started");
+        }
+        g_loadingProfileRunning = now < g_profileUntil.load(std::memory_order_relaxed);
+    }
     // The first battle (thousands of draws a frame, for five reports in a row,
     // about ten seconds): the automatic profile and one GX trace.
     if (g_autoProfile.load(std::memory_order_relaxed) && !g_autoProfileDone) {
@@ -1682,6 +1765,21 @@ extern "C" void WiinxPortMenuRenderStats(const WiinxRenderStats* stats) {
 }
 
 extern "C" bool WiinxPortMenuGxTraceRequested() { return g_traceRequested.exchange(false); }
+
+// Other natives (basara2_synth.cpp: the first movie's audio), once each: a 30 s
+// profile of what they see, unless one runs already or automatic profiles are
+// off (GAME tab).
+extern "C" void Basara2RequestProfile(const char* why) {
+    if (!g_autoProfile.load(std::memory_order_relaxed)) {
+        return;
+    }
+    const uint64_t now = now_ms();
+    uint64_t until = g_profileUntil.load(std::memory_order_relaxed);
+    if (now < until || !g_profileUntil.compare_exchange_strong(until, now + 30000)) {
+        return;
+    }
+    log_line("%s: automatic profile for 30 s", why);
+}
 
 // gx_native_switch.cpp (patch 0005), render thread, at each frame's end: 1 to
 // leave the next frame undrawn when the renderer is behind, 2 every other
@@ -1815,7 +1913,330 @@ extern "C" uint32_t WiinxPortMenuOverlays(WiinxOverlayImage* images, uint32_t ma
 // the game does not (the splash and its loading bar, during the first load)
 extern "C" bool WiinxPortMenuIdlePresent() { return Basara2SplashShown(); }
 
+// native_input_switch.cpp (patch 0005), game thread, once a pad read: the
+// players the system's controller screen is asked for, once (0: not asked).
+extern "C" int WiinxPortMenuControllers() {
+    uint64_t at = g_controllersAt.load(std::memory_order_relaxed);
+    if (at == 0 || now_ms() < at) {
+        return 0;
+    }
+    return g_controllersAt.compare_exchange_strong(at, 0) ? 2 : 0;
+}
+
 // Watchdog thread, once a second: whether the PC sampler runs.
 extern "C" bool WiinxProfilerActive() { return now_ms() < g_profileUntil.load(std::memory_order_relaxed); }
 
 }  // namespace basara2_menu
+
+// ---------- the start menu, before the splash (WiinxBootMenu, app/main.cpp)
+//
+// Start game, Settings (this menu's own panel: every tab, the language too),
+// Update game (basara2_startmenu_io.cpp), Exit - in a column on the left of
+// main-menu.rgba (tools/make-menu-art.ps1 from main-menu.jpg), with
+// main-menu.mp3 playing. The stick, the D-pad and the touch screen all choose.
+// Drawn by the CPU into libnx's framebuffer, which is given back before the
+// splash takes the screen.
+
+extern "C" void Basara2MenuMusicStart(const char* path);
+extern "C" void Basara2MenuMusicStop();
+extern "C" bool Basara2UpdateStart();
+extern "C" bool Basara2UpdateBusy();
+extern "C" int Basara2UpdateState(char* tag, size_t tagSize, char* error, size_t errorSize, uint32_t* percent);
+extern "C" void Basara2UpdateFinish();
+extern "C" void Basara2SplashRestartClock();
+
+namespace basara2_menu {
+namespace {
+
+constexpr int kScreenW = 1280, kScreenH = 720;
+constexpr int kStartItems = 4;
+constexpr TextId kStartTexts[kStartItems] = {T_MainStart, T_MainSettings, T_MainUpdate, T_MainExit};
+constexpr int kColumnW = 360;  // the darkened column on the left
+constexpr int kItemX = 36, kItemW = 288, kItemH = 64, kItemGap = 20, kItemTop = 220;
+constexpr int kPanelX = (kScreenW - static_cast<int>(kMenuWidth)) / 2 + 60, kPanelY = 60;  // the settings
+
+// the picture, or a plain gradient without it; the column already darkened
+std::vector<uint32_t> start_menu_art() {
+    std::vector<uint32_t> art(static_cast<size_t>(kScreenW) * kScreenH);
+    bool loaded = false;
+    if (FILE* file = std::fopen(WIINX_GAME_PATH("main-menu.rgba"), "rb")) {
+        loaded = std::fread(art.data(), 4, art.size(), file) == art.size();
+        std::fclose(file);
+    }
+    if (!loaded) {
+        for (int y = 0; y < kScreenH; ++y) {
+            const uint32_t v = static_cast<uint32_t>(40 + y * 40 / kScreenH);
+            std::fill(art.begin() + y * kScreenW, art.begin() + (y + 1) * kScreenW, rgb(v, v / 2 + 10, v / 2));
+        }
+    }
+    for (int y = 0; y < kScreenH; ++y) {
+        for (int x = 0; x < kColumnW; ++x) {
+            // (fading out over its last 60 pixels)
+            const uint32_t alpha = x < kColumnW - 60 ? 170 : static_cast<uint32_t>(170 * (kColumnW - x) / 60);
+            uint32_t& p = art[static_cast<size_t>(y) * kScreenW + x];
+            p = blend(p, rgb(8, 9, 14), alpha);
+        }
+    }
+    return art;
+}
+
+int start_item_at(int x, int y) {
+    for (int i = 0; i < kStartItems; ++i) {
+        const int top = kItemTop + i * (kItemH + kItemGap);
+        if (x >= kItemX && x < kItemX + kItemW && y >= top && y < top + kItemH) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+// what the settings opened here cannot do: nothing runs yet to leave, capture,
+// trace or profile, and the controller screen comes with the game
+bool start_menu_blocked(int id) {
+    return id == kExit || id == kScreenshot || id == kGxTrace || id == kProfile || id == kSetupControllers;
+}
+
+// a tap on the settings panel: a tab, or a row (selected, or used when it
+// already was)
+void start_menu_touch_settings(int x, int y, uint64_t now) {
+    x -= kPanelX;
+    y -= kPanelY;
+    const int w = static_cast<int>(kMenuWidth);
+    if (x < 0 || y < 0 || x >= w || y >= static_cast<int>(kMenuHeight)) {
+        return;
+    }
+    const int tabWidth = (w - 16 * kU - (kTabCount - 1) * 4 * kU) / kTabCount;
+    if (y >= 22 * kU && y < 37 * kU) {
+        const int t = (x - 8 * kU) / (tabWidth + 4 * kU);
+        if (t >= 0 && t < kTabCount && t != g.tab) {
+            g.tab = t;
+            g.selected = 0;
+            g.confirm = -1;
+            set_status("", kDim);
+            publish();
+        }
+        return;
+    }
+    View v;
+    {
+        std::lock_guard<std::mutex> lock(g_viewLock);
+        v = g_view;
+    }
+    constexpr int kShown = 15, kTop = 42 * kU, kStep = 11 * kU;
+    const int first = std::clamp(v.selected - kShown + 1, 0, std::max(v.rowCount - kShown, 0));
+    if (y < kTop || y >= kTop + kShown * kStep) {
+        return;
+    }
+    const int row = first + (y - kTop) / kStep;
+    if (row >= v.rowCount || !v.rows[row].selectable) {
+        return;
+    }
+    if (row == v.selected) {
+        if (!start_menu_blocked(current_item())) {
+            activate(now);
+        }
+    } else {
+        g.selected = row;
+        g.confirm = -1;
+    }
+    publish();
+}
+
+// the update's line, in the player's language, and its colour
+std::string start_menu_update_line(uint32_t* color) {
+    char tag[64], error[128];
+    uint32_t percent = 0;
+    const int state = Basara2UpdateState(tag, sizeof(tag), error, sizeof(error), &percent);
+    *color = kWhite;
+    switch (state) {
+    case 1: return T(T_UpdateChecking);
+    case 2: *color = kGood; return Ts(T_UpdateLatest, tag);
+    case 3: *color = kWarn; return Ts(T_UpdateNoAsset, tag);
+    case 4: return Ts(T_UpdateDownloading, tag, percent);
+    case 5: *color = kGood; return Ts(T_UpdateDone, tag);
+    case 6: *color = kBad; return Ts(T_UpdateFailed, error);
+    case 7: *color = kBad; return T(T_UpdateNoNetwork);
+    default: return {};
+    }
+}
+
+void draw_start_menu(uint32_t* screen, const std::vector<uint32_t>& art, int selected, bool settings,
+                     const std::string& note, uint32_t noteColor) {
+    std::memcpy(screen, art.data(), art.size() * 4);
+    Canvas c{screen, kScreenW, kScreenH};
+    for (int i = 0; i < kStartItems; ++i) {
+        const int top = kItemTop + i * (kItemH + kItemGap);
+        const bool on = i == selected && !settings;
+        c.fill(kItemX, top, kItemW, kItemH, on ? rgb(122, 22, 24) : rgb(24, 26, 36));
+        c.frame(kItemX, top, kItemW, kItemH, on ? kGold : rgb(70, 74, 90));
+        const char* label = T(kStartTexts[i]);
+        c.text(kItemX + 24, top + (kItemH - kMenuFontHeight) / 2, label, on ? kWhite : kDim);
+    }
+    uint32_t updateColor = kWhite;
+    std::string line = start_menu_update_line(&updateColor);
+    if (!note.empty()) {
+        line = note;
+        updateColor = noteColor;
+    }
+    if (!line.empty()) {
+        for (int y = 0; y < 44; ++y) {
+            for (int x = 0; x < kScreenW; ++x) {
+                uint32_t& p = screen[static_cast<size_t>(y) * kScreenW + x];
+                p = blend(p, rgb(8, 9, 14), 200);
+            }
+        }
+        c.text(24, (44 - kMenuFontHeight) / 2, line.c_str(), updateColor);
+    }
+    // the hint along the bottom
+    for (int y = kScreenH - 40; y < kScreenH; ++y) {
+        for (int x = 0; x < kScreenW; ++x) {
+            uint32_t& p = screen[static_cast<size_t>(y) * kScreenW + x];
+            p = blend(p, rgb(8, 9, 14), 200);
+        }
+    }
+    const char* hint = T(settings ? T_SettingsHint : T_MainHint);
+    c.text(24, kScreenH - 40 + (40 - kMenuFontHeight) / 2, hint, kDim);
+    if (settings) {
+        View v;
+        {
+            std::lock_guard<std::mutex> lock(g_viewLock);
+            v = g_view;
+        }
+        draw_menu(v);
+        for (uint32_t y = 0; y < kMenuHeight; ++y) {
+            std::memcpy(screen + (kPanelY + static_cast<int>(y)) * kScreenW + kPanelX, g_menuPixels + y * kMenuWidth,
+                        kMenuWidth * 4);
+        }
+    }
+}
+
+}  // namespace
+}  // namespace basara2_menu
+
+// app/main.cpp (patch 0005), before the splash: 0 to start the game, 1 to
+// leave.
+extern "C" int WiinxBootMenu() {
+    using namespace basara2_menu;
+    start();
+    log_line("start menu");
+    const std::vector<uint32_t> art = start_menu_art();
+    std::vector<uint32_t> screen(art.size());
+
+    Framebuffer fb;
+    if (R_FAILED(framebufferCreate(&fb, nwindowGetDefault(), kScreenW, kScreenH, PIXEL_FORMAT_RGBA_8888, 2))) {
+        log_line("start menu: no framebuffer, the game starts");
+        return 0;
+    }
+    framebufferMakeLinear(&fb);
+    padConfigureInput(8, HidNpadStyleSet_NpadStandard);
+    PadState pad;
+    padInitializeAny(&pad);
+    hidInitializeTouchScreen();
+    Basara2MenuMusicStart(WIINX_GAME_PATH("main-menu.mp3"));
+
+    int selected = 0, result = -1;
+    bool settings = false, touching = false;
+    Repeat keyUp, keyDown;
+    std::string note;
+    uint32_t noteColor = kWhite;
+    uint64_t noteUntil = 0;
+    while (result < 0) {
+        if (!appletMainLoop()) {
+            result = 1;
+            break;
+        }
+        padUpdate(&pad);
+        const uint64_t held = padGetButtons(&pad), pressed = padGetButtonsDown(&pad);
+        HidTouchScreenState touch{};
+        const bool down = hidGetTouchScreenStates(&touch, 1) != 0 && touch.count > 0;
+        const bool tap = down && !touching;
+        touching = down;
+        const int tx = down ? static_cast<int>(touch.touches[0].x) : -1;
+        const int ty = down ? static_cast<int>(touch.touches[0].y) : -1;
+        const uint64_t now = now_ms();
+        if (now >= noteUntil) {
+            note.clear();
+        }
+
+        if (settings) {
+            if (tap) {
+                start_menu_touch_settings(tx, ty, now);
+            }
+            uint64_t buttons = pressed;
+            if ((buttons & HidNpadButton_A) && g.capture < 0 && start_menu_blocked(current_item())) {
+                buttons &= ~static_cast<uint64_t>(HidNpadButton_A);
+            }
+            handle(buttons, held, now);
+            if (!g.open) {
+                settings = false;
+                log_line("start menu: settings closed");
+            }
+        } else {
+            if (keyUp.fire(held & HidNpadButton_AnyUp, now)) {
+                selected = (selected + kStartItems - 1) % kStartItems;
+            }
+            if (keyDown.fire(held & HidNpadButton_AnyDown, now)) {
+                selected = (selected + 1) % kStartItems;
+            }
+            int chosen = (pressed & HidNpadButton_A) ? selected : -1;
+            if (tap) {
+                const int i = start_item_at(tx, ty);
+                if (i >= 0) {
+                    selected = i;
+                    chosen = i;
+                }
+            }
+            const bool busy = Basara2UpdateBusy();
+            switch (chosen) {
+            case 0:
+            case 3:
+                if (busy) {
+                    note = T(T_UpdateBusy);
+                    noteColor = kWarn;
+                    noteUntil = now + 3000;
+                } else {
+                    result = chosen == 0 ? 0 : 1;
+                }
+                break;
+            case 1:
+                open_menu();
+                g.tab = kTabGraphic;
+                g.selected = 0;
+                publish();
+                settings = true;
+                break;
+            case 2:
+                if (!Basara2UpdateStart()) {
+                    note = T(T_UpdateBusy);
+                    noteColor = kWarn;
+                    noteUntil = now + 3000;
+                }
+                break;
+            default:
+                break;
+            }
+        }
+
+        draw_start_menu(screen.data(), art, selected, settings, note, noteColor);
+        u32 stride = 0;
+        uint8_t* out = static_cast<uint8_t*>(framebufferBegin(&fb, &stride));
+        for (int y = 0; y < kScreenH; ++y) {
+            std::memcpy(out + static_cast<size_t>(y) * stride, screen.data() + static_cast<size_t>(y) * kScreenW,
+                        kScreenW * 4);
+        }
+        framebufferEnd(&fb);
+    }
+
+    Basara2MenuMusicStop();
+    Basara2UpdateFinish();
+    framebufferClose(&fb);
+    if (g.open) {
+        close_menu();
+    }
+    if (g.dirty) {
+        g.dirty = !save_settings(g.settings);
+    }
+    log_line("start menu: %s", result == 0 ? "start" : "exit");
+    Basara2SplashRestartClock();
+    return result;
+}

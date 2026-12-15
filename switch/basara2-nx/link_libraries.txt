@@ -1,0 +1,9 @@
+# Libraries from devkitPro portlibs the game natives use (cmake/game, patch 0005):
+# the start menu update check (libcurl, mbedTLS) and its music (mpg123).
+curl
+mbedtls
+mbedx509
+mbedcrypto
+z
+mpg123
+m

@@ -39,7 +39,16 @@ python3 tools/analysis/pcprof.py testing_logs/run9/pcsamples.bin \
 # --odd: thread game hanya dari sampel tick ganjil. Sampai build 17 watchdog
 # meminta safe point tepat sebelum mengambil sampel di tick genap, sehingga
 # sampel itu jatuh di safe point dan layanan OS/VI terbaca berlipat (26% vs 4,5%).
+# Sejak build 23 tiap sesi profil punya file sendiri: pcsamples.bin (sesi 1),
+# pcsamples_2.bin, ... (boot.log: "[profiler] session N"); otomatis untuk layar
+# loading, pertarungan pertama dan video pertama.
+
+# kelas instruksi host yang tersampel di 60 fungsi terjemahan teratas (load/
+# store, spill stack, tabel halaman, ALU, float): biaya sistemik kode terjemahan
+python3 tools/analysis/insnprof.py testing_logs/run20/pcsamples.bin \
+    output/builds/d024220f7c1d/symbols.txt ~/nx/basara2-nx/build/libdol-nx-build/WiiCompiled.elf
 ```
+(`insnprof.py` membongkar ELF build yang SAMA dengan sampelnya.)
 
 `~/nx/work/main.dol` adalah salinan `output/disc/sys/main.dol` (WSL ext4, lebih
 cepat dibaca). Dump `mem1.bin` hanya dibaca dari Switch, tidak pernah ditulis ke

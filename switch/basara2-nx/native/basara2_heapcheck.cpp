@@ -37,7 +37,11 @@ extern char* fake_heap_end;
 
 namespace {
 
-constexpr const char* kLogPath = "sdmc:/wii-nx/" WIINX_GAME_SHELF "/" WIINX_GAME_DIR "/logs/heap.log";
+// (the game's one folder, sdmc:/switch/<game>/: switch_layout.h; this runs at
+// static-init time, before that header's folders are made)
+constexpr const char* kGameRoot = "sdmc:/switch/" WIINX_GAME_DIR;
+constexpr const char* kLogDir = "sdmc:/switch/" WIINX_GAME_DIR "/logs";
+constexpr const char* kLogPath = "sdmc:/switch/" WIINX_GAME_DIR "/logs/heap.log";
 constexpr int kMaxRegions = 48;
 
 struct Region {
@@ -144,10 +148,9 @@ void WriteScan(FILE* f, const char* label, const ScanResult& scan) {
 }
 
 FILE* OpenLog(const char* mode) {
-    mkdir("sdmc:/wii-nx", 0777);
-    mkdir("sdmc:/wii-nx/" WIINX_GAME_SHELF, 0777);
-    mkdir("sdmc:/wii-nx/" WIINX_GAME_SHELF "/" WIINX_GAME_DIR, 0777);
-    mkdir("sdmc:/wii-nx/" WIINX_GAME_SHELF "/" WIINX_GAME_DIR "/logs", 0777);
+    mkdir("sdmc:/switch", 0777);
+    mkdir(kGameRoot, 0777);
+    mkdir(kLogDir, 0777);
     return std::fopen(kLogPath, mode);
 }
 

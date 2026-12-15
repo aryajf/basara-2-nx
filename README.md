@@ -66,33 +66,70 @@ Fakta disc dan executable: [docs/FACTS.md](docs/FACTS.md).
 
 5. **Salin ke kartu SD**. Switch tidak perlu disambung ke PC: cukup salin file
    lewat card reader atau FTP/MTP. Di PC ini folder siap-salinnya
-   `output\sdmc\`: salin folder `wii-nx` di dalamnya ke root kartu SD.
+   `output\sdmc\`: salin folder `switch` di dalamnya ke root kartu SD.
    `disc` di sana adalah junction ke `output\disc`, dan Explorer
-   menyalin isinya (±4,1 GB). Hasilnya:
+   menyalin isinya (±4,1 GB). Semuanya ada di satu folder, dengan satu NRO:
 
    ```
-   sdmc:/wii-nx/
-   ├── system/
-   │   ├── dsp_coef.bin               (ROM koefisien DSP, dari Dolphin, GPL)
-   │   └── bootstrap/shared2/wc24/    (file awal NAND baru, dari Dolphin; WAJIB)
-   └── games/basara2-nx/
-       ├── basara2-nx.nro
-       └── disc/                      (sys\ dan files\ dari disc sendiri)
+   sdmc:/switch/basara2-nx/
+   ├── basara2-nx.nro                 (yang dijalankan dari homebrew menu)
+   ├── splash.rgba                    (gambar splash, opsional)
+   ├── disc/                          (sys\ dan files\ dari disc sendiri)
+   └── system/                        (Wii yang diemulasikan)
+       ├── dsp_coef.bin               (ROM koefisien DSP, dari Dolphin, GPL)
+       └── bootstrap/shared2/wc24/    (file awal NAND baru, dari Dolphin; WAJIB)
    ```
 
-   Tanpa `system/bootstrap`, runtime berhenti dengan "Unable to initialize
-   managed NAND: no bootstrap payload found".
+   Saat berjalan, game menambahkan `system/nand/` (save), `system/config/`,
+   `logs/`, `cache/`, `screenshots/`, `save_backup/` dan `port_settings.ini` di
+   folder yang sama. Tanpa `system/bootstrap`, runtime berhenti dengan "Unable
+   to initialize managed NAND: no bootstrap payload found".
 
-   Homebrew menu hanya menampilkan NRO di `sdmc:/switch/`, jadi salin juga
-   `basara2-nx.nro` ke sana (`sdmc:/switch/basara2-nx.nro`). Yang dijalankan
-   adalah salinan di `switch/`; data game tetap dibaca dari
-   `sdmc:/wii-nx/games/basara2-nx/`. Saat memperbarui build, ganti keduanya.
+   **Dari layout lama** (sampai build 19: `sdmc:/wii-nx/games/basara2-nx/` dan
+   `sdmc:/wii-nx/system/`, plus NRO kedua di `sdmc:/switch/`): taruh NRO baru di
+   `sdmc:/switch/basara2-nx/` dan jalankan. Saat mulai, game memindahkan
+   (rename di kartu yang sama, tanpa menyalin) isi `sdmc:/wii-nx/system/`,
+   `sdmc:/wii-nx/config/` dan `sdmc:/wii-nx/games/basara2-nx/` (disc, save,
+   pengaturan, log) ke folder baru; yang sudah ada di folder baru tidak
+   ditimpa, dan file `.nro` lama tidak disentuh. Setelah game jalan, NRO lama
+   (`sdmc:/switch/basara2-nx.nro` dan yang di `sdmc:/wii-nx/...`) dan sisa
+   folder `sdmc:/wii-nx/` boleh dihapus sendiri.
 
    Jalankan dari homebrew menu lewat *title override* (tahan R saat membuka
    sebuah game), bukan applet mode, supaya memori cukup. Log ada di
-   `sdmc:/wii-nx/games/basara2-nx/logs/`. NAND Wii tidak wajib: runtime membuat
-   NAND baru di `sdmc:/wii-nx/system/`. Untuk log langsung lewat Wi-Fi, lihat
-   `tools/listen-log.ps1`.
+   `sdmc:/switch/basara2-nx/logs/`. NAND Wii tidak wajib: runtime membuat
+   NAND baru di `sdmc:/switch/basara2-nx/system/`. Untuk log langsung lewat
+   Wi-Fi, lihat `tools/listen-log.ps1`.
+
+## Menu utama (sebelum splash)
+
+Saat NRO dijalankan, menu utama muncul lebih dulu: **Mulai game**,
+**Pengaturan**, **Update game**, **Keluar**, di kolom kiri layar. Pilih dengan
+stik, D-pad (A untuk memilih) atau sentuh layar.
+
+- **Pengaturan** membuka panel yang sama dengan menu di dalam game (semua tab,
+  termasuk bahasa), juga bisa disentuh; B kembali dan menyimpan. Item yang
+  baru berarti setelah game jalan (keluar, screenshot, profiler, trace, layar
+  controller) tidak aktif di sini.
+- **Update game** mengambil rilis terbaru sebuah repo GitHub lewat HTTPS
+  (sertifikat diverifikasi dengan `system/cacert.pem`), mengunduh asetnya
+  (`basara2-nx.nro`) ke samping NRO dan menggantinya (yang lama disimpan
+  sebagai `.nro.old`). Repo diatur di
+  `sdmc:/switch/basara2-nx/system/config/update.ini`:
+
+  ```ini
+  repo = owner/nama-repo
+  asset = basara2-nx.nro
+  # untuk repo privat: token GitHub (hanya izin baca isi repo)
+  token =
+  ```
+
+  NRO berisi kode game hasil terjemahan, jadi jangan diunggah ke rilis
+  publik; simpan di repo privat sendiri dan isi `token`.
+- Latar: `tools\make-menu-art.ps1` mengubah `main-menu.jpg` (root repo) menjadi
+  `switch/basara2-nx/main-menu.rgba`; musik: `main-menu.mp3` (root repo).
+  Keduanya disalin `build-basara.sh --stage` ke folder game dan tidak
+  di-commit. Tanpa keduanya: latar polos tanpa musik.
 
 ## Menu setting di dalam game
 
@@ -104,23 +141,29 @@ kiri/kanan, dan A untuk menjalankan.
 | Tab | Isi |
 |---|---|
 | GAME | Tampilan FPS (mati / angka / statistik), backup dan pulihkan save game (3 slot), profiler performa 30 detik, keluar dari game dengan rapi |
-| GRAPHIC | Preset (Very Low sampai Ultra), sinkron frame (Wii vsync atau Cepat), resolusi render handheld dan docked (Auto, 640x480 sampai 1920x1080), anti-aliasing (FXAA), penajaman layar, filter tekstur (bawaan, bilinear, nearest), anisotropic filtering (sampai 16x), detail tekstur (LOD), cek perubahan tekstur (akurat atau cepat), frameskip (mati, auto, selalu) |
-| CONTROLLER | Tombol Switch untuk tiap tombol Classic Controller, dan reset ke bawaan |
+| GRAPHIC | Preset (Very Low sampai Ultra), sinkron frame (Wii vsync atau Cepat), resolusi render handheld dan docked (Auto, 640x480 sampai 1920x1080), anti-aliasing (FXAA), penajaman layar, filter tekstur (bawaan, bilinear, nearest), anisotropic filtering (sampai 16x), detail tekstur (LOD), cek perubahan tekstur (akurat atau cepat), frameskip (mati, auto) |
+| CONTROLLER | Tombol Switch untuk tiap tombol Classic Controller, reset ke bawaan, dan layar controller sistem untuk 2 pemain (pasangkan Joy-Con, satu controller per pemain atau satu Joy-Con miring per pemain) |
 | LANGUAGE | Bahasa menu: English (bawaan), Bahasa Indonesia, 日本語, Русский |
 
-Pengaturan disimpan di `sdmc:/wii-nx/games/basara2-nx/port_settings.ini`
+Pengaturan disimpan di `sdmc:/switch/basara2-nx/port_settings.ini`
 (hapus untuk kembali ke bawaan), backup save di `.../save_backup/`. Tidak ada
 save state: lihat docs/STATUS.md.
 
 Tombol Capture Switch berfungsi (NRO meminta izinnya saat mulai). Sebagai
 cadangan, GAME → Ambil screenshot menyimpan frame game sebagai BMP di
-`sdmc:/wii-nx/games/basara2-nx/screenshots/`.
+`sdmc:/switch/basara2-nx/screenshots/`.
 
 Splash: `tools\make-splash.ps1` mengubah `splashscreen.jpg` (root repo, tidak
 di-commit) menjadi `switch/basara2-nx/splash.rgba`, yang disalin
-`build-basara.sh --stage` ke `sdmc:/wii-nx/games/basara2-nx/`. Gambar itu tampil
+`build-basara.sh --stage` ke `sdmc:/switch/basara2-nx/`. Gambar itu tampil
 sejak boot, selama game memuat, dan menggantikan layar strap Wii; tanpa file
 itu teks boot yang lama kembali.
+
+Controller: Joy-Con yang dilepas dari konsol saat game berjalan (atau controller
+yang mati) memunculkan layar controller sistem setelah satu detik tanpa
+controller, seperti game Switch biasa. Pemain 2 memakai controller kedua
+(Pro Controller, sepasang Joy-Con, atau satu Joy-Con miring); atur lewat
+CONTROLLER → Atur controller (2 pemain).
 
 Untuk log yang lengkap, keluar lewat menu (GAME → Keluar dari game). Hasil
 profiler (`logs/pcsamples.bin`) dibaca dengan `tools/analysis/pcprof.py`.

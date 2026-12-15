@@ -765,6 +765,198 @@ slowmo dengan suara kresek, begitu juga gameplay.
   jadi dampak bersihnya harus diukur di Switch. Patch 0005 (17 berkas)
   terverifikasi.
 
+## Uji ke-19 (build ke-19): jauh lebih baik, masih slowmo di clock bawaan
+
+Log `testing_logs/run19/`. Di clock bawaan (CPU 1020 MHz, GPU 307 MHz)
+pertarungan 30–50 fps logika dengan jeda sesekali (13–20 fps), masih slowmo dan
+kresek; dengan OC (CPU 1785, GPU 760) lumayan lancar. Video ~54–56 fps logika,
+masih slowmo/kresek di clock bawaan.
+
+- `[mem] slow path`: 0 (build 18: 5–9 juta/detik).
+- Profil thread game: kode terjemahan 74%. Teratas `func_8016574C` 4,4%,
+  `func_801657C4` 4,1%, `func_803F8A9C` (video) 4,0%, `func_80165844` 3,7%,
+  `func_8002A0A8` 3,6% (uji tabrakan; memanggil PSVECSubtract/Dot/Cross
+  terjemahan, ±1,7% lagi), `gx_native::write` 2,8%. Ketiga fungsi 0x80165xxx
+  adalah kernel skinning paired-single tulisan tangan; bersama helper psq yang
+  dipanggilnya (load/store GQR6 berpasangan dengan scale ≠ 0 selalu ke jalur
+  out-of-line) ±16% thread game.
+- Controller: Joy-Con yang dilepas dari konsol saat bermain tidak tersambung
+  lagi. Log hanya `kpad chan=0`; perubahan gaya pad belum dicatat.
+
+## Build ke-20 (belum diuji)
+
+- **Satu folder**: semua di `sdmc:/switch/basara2-nx/` (satu NRO, `disc/`,
+  `system/` dengan `nand/`, `bootstrap/`, `config/`, plus `logs/`, `cache/`,
+  `screenshots/`, `save_backup/`, `port_settings.ini`, `splash.rgba`).
+  `switch_layout.h` (patch 0005): layout bersama yang lama tetap ada di balik
+  `WIINX_SHARED_LAYOUT`. Saat mulai, `MigrateLegacy` me-rename isi
+  `sdmc:/wii-nx/system`, `sdmc:/wii-nx/config` dan
+  `sdmc:/wii-nx/games/basara2-nx` (kecuali `.nro`) ke folder baru, entri yang
+  sudah ada tidak ditimpa. `basara2_heapcheck.cpp` (jalan saat static init)
+  menulis ke folder baru. Staging `output/sdmc/switch/basara2-nx/`.
+- **Controller**: hold type horizontal; satu Joy-Con miring menjadi pad
+  sendiri (tombol wajah, SL/SR → L/R, Minus/stick dipetakan ke posisi pad
+  penuh; Joy-Con kanan memakai stiknya sebagai stik kiri). Setiap perubahan gaya
+  pad dicatat di `boot.log` (`[input] player N: ...`). Setelah satu detik tanpa
+  controller sama sekali (Joy-Con dilepas, controller mati) layar controller
+  sistem (`hidLaShowControllerSupport`, 1 pemain) muncul seperti game Switch.
+  CONTROLLER → "Atur controller (2 pemain)" membuka layar yang sama untuk 2
+  pemain (hook `WiinxPortMenuControllers`). Pemain N = channel Wii N (Wii
+  Remote + Classic Controller), jadi pemain 2 memakai controller kedua.
+- NRO: SHA-256 `a6fb17bc0b52…`, simbol dan NRO di `output/builds/a6fb17bc0b52/`.
+  Patch 0005: 20 berkas, terverifikasi.
+
+## Build ke-21 (belum diuji)
+
+- 5b.4: `native/basara2_skinning.cpp` menggantikan ketiga kernel skinning
+  (normal s16 GQR6 0x8016574C, posisi float 0x801657C4, matriks campuran dari
+  locked cache 0x80165844) dengan C++ native: GQR dibaca sekali per panggilan,
+  memori lewat penunjuk host per vertex/matriks (`ResolveRangeHost`), lane
+  `ps_mul`/`ps_madds` sama persis (termasuk `ps_mul` per lane di 0x8016574C),
+  register akhir ditulis seperti kode aslinya. Analyzer translator memberi
+  ketiganya kontrak "complete context" (indeks register dinamis), jadi
+  pemanggilnya menyinkronkan konteks penuh: biaya per panggilan, bukan per
+  vertex. Translate ternyata inkremental (hanya shard yang berubah: 16 langkah,
+  ±10 menit). NRO `373e2af36fca…` (`output/builds/373e2af36fca/`).
+
+## Build ke-22 (belum diuji)
+
+Build 21 ditambah:
+- 5b.7: `native/basara2_synth.cpp` menggantikan 0x803F8A9C, langkah
+  matrixing sintesis audio dekoder film (31 dot product 32 float + satu jumlah,
+  uji 19: 4,0% thread game) dengan NEON. Urutan penjumlahan berbeda dari
+  aslinya (bit terakhir bisa beda; hanya audio).
+- Audio (patch 0005, `audio_backend.cpp`): wavebuf yang dimulai setelah
+  renderer kehabisan data diberi fade-in 2 ms (klik/kresek berkurang), dan
+  `[audio] ... dropped ring-full underruns` dicatat tiap 10 detik di
+  `boot.log` (sebelumnya hanya dengan dev logging), supaya uji berikutnya
+  menunjukkan apakah kresek berasal dari underrun atau blok yang dibuang.
+- NRO `d024220f7c1d…` (`output/builds/d024220f7c1d/`), patch 0005 (21 berkas) terverifikasi.
+
+## Uji ke-20 (build ke-22): sedikit lebih baik, masih slowmo dan kresek
+
+Log `testing_logs/run20/` (clock bawaan, CPU 1020 / GPU 307 MHz).
+
+- Migrasi folder berjalan: `sdmc:/wii-nx/` hilang, isinya (disc, `system/nand`,
+  config, log) ada di `sdmc:/switch/basara2-nx/`. Model karakter tetap benar
+  dengan skinning native.
+- Pertarungan: FPS game 25–35, "CPU game 99%", render 67–72%.
+- **Audio**: output tepat real time (64.000 sampel/detik = 32 kHz stereo),
+  dalam 200 detik hanya 7 underrun dan 43 blok dibuang. Kresek bukan dari
+  jalur output, tetapi dari game sendiri yang terlambat men-decode/mengisi
+  stream audionya karena thread game terlalu lambat. Obatnya kecepatan
+  thread game.
+- Profil (30 s pertarungan): ketiga kernel skinning native masih ±9,7%
+  (dari ±14,7%), karena helper elemen tidak ter-inline dan bercabang per
+  elemen. Thread game menunggu thread render di `gx_native::end_frame` (4 dari
+  30 sampel stack: satu frame dalam antrean). Lock `malloc` direbut dengan
+  thread render (alokasi node `std::deque` per 8 paket GX; `svcArbitrateLock`
+  1,1%), dan `std::call_once` mengunci mutex di setiap paket.
+- Kelas instruksi host di fungsi terjemahan teratas: load/store 30%, ALU 26%,
+  spill stack 16%, tabel halaman ±14%, float 10%. Akses memori guest = dua load
+  berantai (bias tabel halaman, lalu datanya). Fungsi terjemahan teratas kini
+  hanya ±2,6%: profil datar, sisa percepatan harus sistemik (lihat PLAN 5b.8).
+
+## Build ke-23 (belum diuji)
+
+- Skinning native: loop menjadi template per tipe elemen GQR (s16/u16/s8/u8/
+  float; kombinasi lain dibaca saat jalan), dipilih sekali per panggilan,
+  semua helper inline.
+- Renderer (patch 0005): dua frame boleh antre di thread render (sebelumnya
+  satu); antrean paket menjadi ring buffer yang dialokasikan sekali (bukan
+  `std::deque`); `call_once` per paket diganti flag atomik.
+- Profiler: setiap sesi ke file sendiri (`pcsamples.bin`, `pcsamples_2.bin`,
+  ...; dicatat `[profiler] session N`); profil otomatis untuk layar loading
+  (draw < 800 per frame dan thread game < 15% idle dua laporan berturut,
+  berhenti saat draw pertarungan mulai) dan untuk video pertama (dipicu
+  `basara2_synth.cpp`), selain pertarungan.
+- NRO `51c135e8d949…` (`output/builds/51c135e8d949/`), patch 0005 (21 berkas) terverifikasi.
+
+## Uji ke-21 (build ke-23): pertarungan naik, video dan layar sebelum tempur lambat
+
+Log `testing_logs/run21/` (clock bawaan). Tiga profil otomatis:
+`pcsamples.bin` (detik 19, video intro: tertangkap heuristik "loading"),
+`pcsamples_2.bin` (detik 62-92, layar peta/potret sebelum tempur),
+`pcsamples_3.bin` (pertarungan).
+
+- Pertarungan: FPS game ±37 (25-35 di uji 20), CPU game 100%, render 82%.
+  Skinning native turun ke 5,7% (dari 9,7%). Teratas kini uji tabrakan
+  0x8002A0A8 + PSVECSubtract/Cross (±6,8%).
+- **Video** (intro, layar peta; 2 draw per frame, CPU game 100%, 49-55 fps):
+  `func_80407CD4` 37,5% thread game = konversi YUV 4:2:0 → tekstur GX RGBA8
+  pemutar video (tabel float, `ps_add`, store u8 lewat GQR4). Fungsi 0x8041xxxx-
+  0x8042xxxx lainnya (9,5%, 8,5%, 5,7%, ...) kemungkinan dekoder MPEG-nya.
+- **Layar sebelum tempur** (potret karakter, 71 draw, CPU game 9%, render 91%,
+  51-53 fps): present ±19 ms per frame, thread render menunggu fence GPU 57%,
+  padahal GPU hanya 5 draw per frame. Penyebab: pacing "Cepat" menahan retrace
+  sampai frame tergambar, dan "tergambar" baru setelah present yang menunggu
+  vsync. VI lalu menggeser jadwal retrace ke "sekarang" setiap kali tertahan,
+  sehingga setiap periode bertambah sebesar tahanannya (±52 fps). Layar yang
+  majunya per frame jadi lebih lama: ini "loading" yang terasa lambat.
+- Timer "GPU at frame end" mengukur tempat yang salah (`gx_frame_done`, bukan
+  tunggu fence di `dk::present()`).
+
+## Build ke-24 (belum diuji)
+
+- `native/basara2_movie.cpp`: 0x80407CD4 (YUV → RGBA8 bertile) native. Tabel,
+  penjumlahan dan urutannya sama dengan aslinya (bit texel sama), memori lewat
+  penunjuk host per baris.
+- VI (patch 0005): setelah retrace ditahan, jadwal digeser ke "sekarang" hanya
+  bila tahanannya lebih dari setengah periode; tahanan pendek mengikuti grid
+  60 Hz.
+- Renderer: tunggu fence GPU di `dk::present()` dihitung dalam "for the GPU at
+  frame end".
+
+## Build ke-26 (belum diuji; NRO `edb5a68eabab…`, `output/builds/edb5a68eabab/`)
+
+- `native/basara2_mpeg.cpp`: decoder blok DCT MPEG-1 pemutar video native.
+  0x804232D4 (blok non-intra, 9,5% thread game saat video di uji 21) dan
+  0x8041C674 (blok intra dengan DC, 8,5%). Aslinya: dispatch lewat jump table
+  256 entri (0x80504978 / 0x80504178) ke 86 handler yang menggabungkan kode
+  pendek; versi native mendekode kode yang sama dengan tabel VLC milik konteks
+  decoder (+2448..+2472, escape run 64), dekuantisasi dan prescale IDCT yang
+  sama (`(2L+1)qW>>4` / `2LqW>>4`, `(x-1)|1`, `(x*p+1024)>>11`), pembaca bit
+  register demi register, field scratch blok (+0..+12) ditulis seperti handler
+  generik aslinya, nilai kembali (posisi terakhir, negatif bila bukan yang
+  pertama) dan status bitstream (+2432..+2444) sama.
+
+## Uji ke-22 (build ke-26): video lancar, layar potret sebelum tempur dibatasi GPU
+
+Log `testing_logs/run22/` (clock bawaan). Video (cutscene) kini lancar dengan
+konversi YUV dan decoder MPEG native.
+
+- Layar potret sebelum tempur: masih slowmo, video tertinggal dari audionya.
+  Dengan timer present yang diperbaiki: GPU ±1100 ms per 60 frame (±19 ms per
+  frame) di layar ini, ±21 ms per 60 frame di pertarungan. 71 draw GX (5 draw
+  GPU) per frame di 1280x720: batas fill-rate GPU 307 MHz (lapisan layar
+  penuh), bukan CPU (thread game 9%).
+- Pertarungan: profil datar. Teratas uji tabrakan 0x8002A0A8 + PSVECSubtract/
+  Cross (±7,5%), `gx_native::write` 3,6%, skinning ±6%.
+
+## Build ke-27 (belum diuji)
+
+- **Resolusi dinamis** (`basara2_portmenu.cpp`, `WiinxPortMenuEfbSize`):
+  resolusi render turun ke 75% lalu 55% saat thread render menunggu GPU lebih
+  dari 12 ms per present, naik lagi setelah tiga laporan di bawah 5 ms
+  (dicatat `[menu] dynamic resolution`). Pertarungan (dibatasi CPU) tetap
+  resolusi penuh.
+- **Menu utama sebelum splash** (`WiinxBootMenu`, hook baru di `main.cpp`,
+  patch 0005): Mulai game, Pengaturan (panel menu kustom, semua tab dan
+  bahasa, bisa disentuh), Update game, Keluar; stik, D-pad atau sentuhan; latar
+  `main-menu.rgba` (`tools/make-menu-art.ps1`), musik `main-menu.mp3` (mpg123 +
+  audout, `basara2_startmenu_io.cpp`). Update: rilis terbaru repo GitHub
+  (`system/config/update.ini`) lewat libcurl + mbedTLS dengan `system/cacert.pem`.
+  Library dari portlibs (`switch-curl`, `switch-mbedtls`, `switch-zlib`,
+  `switch-mpg123`, dipasang dengan `dkp-pacman`) di-link lewat
+  `switch/basara2-nx/link_libraries.txt` (cmake/game, patch 0005). Jam bar loading
+  splash mulai saat game dimulai (`Basara2SplashRestartClock`).
+
+## Build ke-28 (belum diuji; NRO `fb29be647689…`, `output/builds/fb29be647689/`, patch 0005 22 berkas)
+
+- `native/basara2_collision.cpp`: 0x8002A0A8 (segmen × segi empat, dengan
+  PSVECSubtract/Dot/Cross/Add di dalamnya) native, konstanta dan urutan operasi
+  float sama, termasuk word stack yang ikut tersimpan ke out+12.
+
 ## Risiko yang sudah terlihat
 
 | Risiko | Catatan |

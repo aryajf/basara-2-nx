@@ -66,7 +66,7 @@ void log_line(const char* format, ...) {
 std::mutex g_lock;
 std::vector<uint32_t> g_pixels;  // (g_lock until shown; then the render thread's)
 bool g_tried = false, g_loaded = false;
-const uint64_t g_bootMs = now_ms();
+uint64_t g_bootMs = now_ms();  // (restarted when the start menu lets the game begin: Basara2SplashRestartClock)
 uint64_t g_expectedMs = kDefaultLoadMs;  // (read with the picture)
 
 // 0 shown, 1 fading out since g_fadeFrom, 2 gone
@@ -254,3 +254,7 @@ extern "C" bool Basara2SplashBar(const uint32_t** pixels, uint32_t* width, uint3
     *alpha = a;
     return true;
 }
+
+// basara2_portmenu.cpp's start menu, before the splash: the loading bar counts
+// from when the game begins, not from when the program did.
+extern "C" void Basara2SplashRestartClock() { basara2_splash::g_bootMs = basara2_splash::now_ms(); }

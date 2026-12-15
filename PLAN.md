@@ -160,14 +160,24 @@ kode game terjemahan 61%, helper float/paired-single 12%, jalur lambat memori
   1 ulp), sehingga helper 60 instruksi menjadi beberapa instruksi dan di-inline.
   Saklar `MKW_ACCURATE_SINGLE_FLOAT` untuk perilaku lama. (Build ulang semua shard.)
 - [x] 5b.2 Tulis FIFO GX (gather pipe) tanpa `vector::insert` per 4 byte.
-- [ ] 5b.3 Jalur lambat memori: histogram alamat `Read/WriteResolvedFallback`
+- [x] 5b.3 Jalur lambat memori: histogram alamat `Read/WriteResolvedFallback`
   per wilayah (diagnosis di build 18), lalu jalur cepat untuk wilayah yang
   sering (MMIO gather pipe 0xCC008000, locked cache 0xE0000000, mirror 0xC0...).
   Build 19: ternyata RAM biasa (5–9 juta akses/dtk) karena `ResolveRangeHost` selalu null
   di Switch; kini bias tabel halaman + jalur cepat inline, dan `psq` juga.
-- [ ] 5b.4 Load/store `psq` terkuantisasi: spesialisasi per nilai GQR di entri
-  fungsi (cabang ke versi yang tipenya konstan) untuk loop skinning
-  (`func_8016574C`, `func_801657C4`, `func_80165844`: ~9% thread game).
+  Uji 19: 0 akses lambat.
+- [ ] 5b.4 Load/store `psq` terkuantisasi untuk loop skinning
+  (`func_8016574C`, `func_801657C4`, `func_80165844`: uji 19 ±16% thread game
+  bersama helper psq). Build 21: ketiganya native (`native/basara2_skinning.cpp`,
+  GQR dibaca sekali per panggilan, penunjuk host per vertex). Centang setelah
+  diukur di Switch (profil `--odd`, model karakter tetap benar).
+- [ ] 5b.4b Uji tabrakan `func_8002A0A8` (3,6% + PSVECSubtract/Dot/Cross
+  terjemahan ±1,7%): native PSVEC* bertipe atau seluruh fungsinya.
+  Build 28: seluruh fungsi native (`native/basara2_collision.cpp`).
+- [ ] 5b.12 Resolusi dinamis saat GPU penghambat (build 27; uji 22: layar potret
+  sebelum tempur 19 ms GPU per frame).
+- [ ] 5b.4c Pengatur waktu audio: blok audio yang tidak terkejar membuat suara
+  kresek; ukur setelah thread game lebih cepat.
 - [ ] 5b.5 Flag kompilasi shard: -O3 dan/atau PGO (profil dari Switch) setelah
   diukur waktu dan RAM kompilasinya (WSL 7,6 GB, 72 shard).
 - [ ] 5b.6 Panggilan tidak langsung (`InvokeIndirectCpu` ~1,4%): cache target
@@ -175,6 +185,30 @@ kode game terjemahan 61%, helper float/paired-single 12%, jalur lambat memori
 - [ ] 5b.7 Dekoder video game (CRI Sofdec, `0x803F....`, di thread game,
   video ~48 fps): ganti IDCT/kompensasi gerak dengan versi native NEON bila
   fungsinya teridentifikasi.
+  Build 22: 0x803F8A9C ternyata matrixing sintesis audio film (4% di uji 19),
+  kini native NEON (`native/basara2_synth.cpp`).
+  Build 24: konversi YUV→RGBA8 video 0x80407CD4 (37,5% thread game saat video,
+  uji 21) native (`native/basara2_movie.cpp`). Berikutnya: dekoder MPEG
+  0x8041xxxx-0x8042xxxx (0x804232D4 9,5%, 0x8041C674 8,5%, 0x80427B0C 5,7%).
+  Build 26: decoder blok non-intra dan intra native (`native/basara2_mpeg.cpp`);
+  sisa 0x80427B0C (5,7%), 0x80428C28 (3,6%), 0x8041A34C (3,3%) belum dibaca.
+
+- [ ] 5b.8 Akses memori guest tanpa load tabel halaman di jalur kritis (uji 20:
+  tabel halaman ±14% dan load/store 30% sampel di fungsi terjemahan teratas;
+  setiap akses = bias halaman lalu datanya, dua load berantai). Pilihan:
+  (a) jendela "flat" MEM1/MEM2 di stack region (`svcMapMemory` memindahkan,
+  tidak membuat alias; toolkit menolak flat karena butuh dua view) dengan cek
+  rentang dan basis di register tetap; (b) translator mengelompokkan akses
+  dengan register basis yang sama dalam satu blok ke satu resolusi halaman
+  (seperti `ResolveRangeHost` yang sudah dipakai untuk sebagian store).
+  Ukur dulu dengan `tools/analysis/insnprof.py`.
+- [ ] 5b.9 Inlining fungsi daun: anggaran pertumbuhan pemanggil 50% membuat
+  PSVECSubtract/Dot/Cross (±1,7%) tidak ter-inline ke uji tabrakan 0x8002A0A8.
+  Coba anggaran lebih besar dan ukur ukuran kode (NRO 153 MB, cache instruksi).
+- [ ] 5b.10 Spill stack (16% sampel): register guest yang hidup melebihi
+  register host; lihat apakah translator bisa memperpendek umur register.
+- [ ] 5b.11 Layar loading dan video: profil otomatis sejak build 23
+  (`pcsamples_N.bin`), lalu native untuk fungsi panasnya (dekompresi, dekoder).
 
 Setiap langkah diukur dengan profil (`--odd`) dan FPS logika ("game" di panel
 statistik) sebelum lanjut ke langkah berikutnya.

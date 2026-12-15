@@ -10,7 +10,7 @@
 #
 #   --nx DIR        checkout toolkit (default ~/nx, lihat tools/setup-wsl.sh)
 #   --jobs N        kompilasi paralel (default 3; tiap shard butuh ~1-2 GB RAM)
-#   --stage DIR     susun folder kartu SD di DIR/wii-nx/... (default: tidak)
+#   --stage DIR     susun folder kartu SD di DIR/switch/basara2-nx/ (default: tidak)
 #   --rescan        pindai ulang native (bindings.json) dengan scanner terbaru
 #   --skip-translate  hanya build ulang, tanpa menerjemahkan lagi
 #
@@ -73,7 +73,7 @@ for f in recomp.yml game.toml bindings.json globals.json README.md .gitignore; d
 done
 # Nama pembuat/versi dan ikon NRO (patch 0003 libdol-nx membaca keduanya);
 # icon.jpg dibuat tools/make-icon.ps1 dari cover-art.jpg dan tidak di-commit.
-for f in nro.ini icon.jpg; do
+for f in nro.ini icon.jpg link_libraries.txt; do
     if [ -f "$template/$f" ]; then
         sync_file "$template/$f" "$game/$f"
     else
@@ -173,23 +173,39 @@ nro=$game/build/basara2-nx.nro
 [ -f "$nro" ] || { echo "tidak ada NRO" >&2; exit 1; }
 
 if [ -n "$stage" ]; then
-    out=$stage/wii-nx
-    mkdir -p "$out/games/basara2-nx" "$out/system/bootstrap"
-    cp "$nro" "$out/games/basara2-nx/"
+    # Satu folder untuk semuanya (switch_layout.h, patch 0005):
+    #   sdmc:/switch/basara2-nx/{basara2-nx.nro, disc/, system/, splash.rgba, ...}
+    out=$stage/switch/basara2-nx
+    mkdir -p "$out/system/bootstrap"
+    cp "$nro" "$out/"
     cp "$NX_ROOT/libdol-nx/data/dsp/dsp_coef.bin" "$out/system/dsp_coef.bin"
     # First-run files for a new NAND (Dolphin's shared2/wc24 set). Without them
     # the runtime stops at "Unable to initialize managed NAND: no bootstrap
-    # payload found" - the Switch looks for sdmc:/wii-nx/system/bootstrap.
+    # payload found" - the Switch looks for sdmc:/switch/basara2-nx/system/bootstrap.
     cp -r "$NX_ROOT/libdol-nx/data/wii/shared2" "$out/system/bootstrap/"
-    [ -f "$template/config.toml" ] && cp "$template/config.toml" "$out/games/basara2-nx/"
+    [ -f "$template/config.toml" ] && cp "$template/config.toml" "$out/"
     # The splash picture (tools/make-splash.ps1 from splashscreen.jpg): read
     # by native/basara2_splash.cpp; without it the boot text shows instead.
-    [ -f "$template/splash.rgba" ] && cp "$template/splash.rgba" "$out/games/basara2-nx/"
-    echo "== kartu SD disusun di $stage (salin folder wii-nx ke root kartu SD)"
-    if [ -f "$out/games/basara2-nx/disc/sys/main.dol" ]; then
+    [ -f "$template/splash.rgba" ] && cp "$template/splash.rgba" "$out/"
+    # The start menu (native/basara2_portmenu.cpp, WiinxBootMenu): its picture
+    # (tools/make-menu-art.ps1 from main-menu.jpg) and music (main-menu.mp3 in
+    # the repo's root), neither committed; without them a plain background and
+    # no music.
+    [ -f "$template/main-menu.rgba" ] && cp "$template/main-menu.rgba" "$out/"
+    [ -f "$repo/main-menu.mp3" ] && cp "$repo/main-menu.mp3" "$out/"
+    # Certificates for the start menu's update check (libcurl with mbedTLS
+    # verifies GitHub against them): Mozilla's bundle as curl publishes it,
+    # fetched once into the project (not committed).
+    if [ ! -f "$template/cacert.pem" ]; then
+        curl -fsSL -o "$template/cacert.pem" https://curl.se/ca/cacert.pem ||
+            echo "   cacert.pem tidak terunduh: Update game di menu utama tidak akan jalan"
+    fi
+    [ -f "$template/cacert.pem" ] && cp "$template/cacert.pem" "$out/system/cacert.pem"
+    echo "== kartu SD disusun di $stage (salin folder switch ke root kartu SD)"
+    if [ -f "$out/disc/sys/main.dol" ]; then
         echo "   disc/ sudah ada di sana (atau junction ke $disc)"
     else
-        echo "   salin juga folder disc: $disc -> sdmc:/wii-nx/games/basara2-nx/disc/"
+        echo "   salin juga folder disc: $disc -> sdmc:/switch/basara2-nx/disc/"
     fi
 fi
 echo

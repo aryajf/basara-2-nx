@@ -51,3 +51,12 @@ switch/basara2-nx/splash.rgba
 # Font menu (tools/make-menu-font.ps1: glyph font Windows yang dirender): dibuat
 # saat build, tidak di-commit.
 switch/basara2-nx/native/basara2_menu_font.inc
+
+# Menu utama (tools/make-menu-art.ps1: main-menu.jpg -> main-menu.rgba; musik
+# main-menu.mp3): aset pemain, disalin saat staging, tidak di-commit.
+main-menu.*
+switch/basara2-nx/main-menu.rgba
+__pycache__/
+
+# Sertifikat CA untuk update di menu utama (diunduh build-basara.sh dari curl.se)
+switch/basara2-nx/cacert.pem
