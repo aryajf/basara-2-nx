@@ -1136,3 +1136,14 @@ Kode clock kembali ke build 33 (hanya `clkrst`), plus baca-ulang clock 4 detik. 
 ```sh
 tools/build-basara.sh output/disc --stage output/sdmc
 ```
+
+## Run 30 (build 37) dan build 38
+
+Build 37 boot normal (jalur sysclk/hocclk dibuang). Pertarungan 35-50 fps meski dynamic resolution turun ke 75%/55%.
+Log: `CPU clock 1785 MHz` dan `GPU clock 460 MHz` diterapkan, tetapi 4 detik kemudian terbaca lagi 1020/307 MHz:
+manajer clock (Horizon OC) menimpa. Game jalan di clock bawaan; clock yang menempel hanya dari profil per-game di
+Horizon OC sendiri. Render thread sibuk 72-83%; "GPU draws" (handoff R1 + thread pipe R2) 700-995 ms per 60 frame,
+yaitu pengiriman draw di CPU, yang tidak berkurang oleh resolusi.
+Build 38 (hanya alat ukur): profiler mengambil sampel thread draw-pipe R2 juga (`g_gxPipeThreadHandle`, penanda
+`0xFFFFFFFC`; `pcprof.py` menampilkan "thread pipe (R2)" dan stack ke-3). Langkah berikutnya: profil satu
+pertarungan (menu > profiler; `auto_profile` bisa dimatikan) lalu kurangi biaya R2 / salinan `State` per batch.

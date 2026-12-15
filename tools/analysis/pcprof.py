@@ -7,7 +7,8 @@ Isi file, per detik:
   (0xFFFFFFFF, ms)              penanda detik
   (pc, lr) ...                  sampel thread game (1 ms sekali)
   (0xFFFFFFFD, n) + n (pc, lr)  sampel thread render (core 2)
-  (0xFFFFFFFE, which) + 8 kata  stack pendek thread game (0) / render (1)
+  (0xFFFFFFFC, n) + n (pc, lr)  sampel thread draw-pipe R2 (core 1, sejak build 38)
+  (0xFFFFFFFE, which) + 8 kata  stack pendek thread game (0) / render (1) / pipe (2)
 Semua alamat adalah offset dari awal modul = alamat di ELF (NRO di-link di 0).
 
 <elf> adalah ELF hasil build sebelum jadi NRO (~/nx/basara2-nx/build/...),
@@ -48,7 +49,7 @@ def symbolize(addrs, names, pc):
 def read_samples(path):
     data = open(path, "rb").read()
     words = struct.unpack("<%dI" % (len(data) // 4), data[: len(data) // 4 * 4])
-    main, gx, stacks, seconds = [], [], [], 0
+    main, gx, pipe, stacks, seconds = [], [], [], [], 0
     tick = 0  # the sample's millisecond within its second (the watchdog's tick)
     i = 0
     while i + 1 < len(words):
@@ -65,6 +66,14 @@ def read_samples(path):
                     break
                 gx.append((words[i], words[i + 1]))
                 i += 2
+        elif a == 0xFFFFFFFC:
+            n = b
+            i += 2
+            for k in range(n):
+                if i + 1 >= len(words):
+                    break
+                pipe.append((words[i], words[i + 1]))
+                i += 2
         elif a == 0xFFFFFFFE:
             stacks.append((b, words[i + 2 : i + 10]))
             i += 10
@@ -72,7 +81,7 @@ def read_samples(path):
             main.append((a, b, tick))
             tick += 1
             i += 2
-    return main, gx, stacks, seconds
+    return main, gx, pipe, stacks, seconds
 
 
 def report(title, samples, addrs, names, top):
@@ -101,14 +110,16 @@ def main():
                         "tepat sebelum mengambil sampel, jadi sampel tick genap jatuh di safe point itu sendiri")
     args = parser.parse_args()
     addrs, names = load_symbols(args.elf)
-    main_samples, gx_samples, stacks, seconds = read_samples(args.samples)
-    print(f"{seconds} detik, {len(main_samples)} sampel thread game, {len(gx_samples)} sampel thread render")
+    main_samples, gx_samples, pipe_samples, stacks, seconds = read_samples(args.samples)
+    print(f"{seconds} detik, {len(main_samples)} sampel thread game, {len(gx_samples)} sampel thread render, "
+          f"{len(pipe_samples)} sampel thread pipe")
     if args.odd:
         main_samples = [s for s in main_samples if s[2] % 2 == 1]
     report("thread game", main_samples, addrs, names, args.top)
     report("thread render", gx_samples, addrs, names, args.top)
+    report("thread pipe (R2)", pipe_samples, addrs, names, args.top)
     if args.stacks:
-        for which, title in ((0, "thread game"), (1, "thread render")):
+        for which, title in ((0, "thread game"), (1, "thread render"), (2, "thread pipe")):
             print(f"\n== stack {title} (sekali per detik)")
             for w, words in stacks:
                 if w != which:
