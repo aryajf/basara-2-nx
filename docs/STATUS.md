@@ -1062,6 +1062,27 @@ opsi (clock CPU dipasang 1785 MHz bawaan, lalu diganti Sistem lewat menu).
   perkiraan ≤1,4x), cache hasil konversi display list (array kulit karakter
   ditulis ulang tiap frame; hanya geometri statis yang bisa di-cache).
 
+## Uji ke-27 (build ke-33): pertarungan dibatasi GPU, clock tidak menempel
+
+Log `testing_logs/run27/`. CPU: `CPU clock 1785 MHz (the system's 1785)`
+(Horizon OC sudah memasang 1785 sebelum game); GPU: `460 MHz (the system's 307)`
+berhasil lewat `clkrst`, tetapi Horizon OC pemain tetap menunjukkan stock: sys-clk/
+Horizon OC mengembalikan targetnya sendiri beberapa saat setelah clock diubah
+di belakangnya. Pertarungan 40-56 fps: pada 513 s, 828 dari 1.404 ms per 60
+frame menunggu GPU (presents 840 ms); resolusi dinamis turun ke 55% dan frame
+kembali 60 fps dengan thread render 77% (commands 387 + GPU draws 289 ms).
+Jadi di sini batasnya GPU di 1280x720 (307 MHz), bukan CPU. Pengaturan pemain:
+`anti_alias = 1` (FXAA) menambah beban GPU.
+
+## Build ke-34 (belum diuji)
+
+- Clock lewat IPC pengelola clock (`sysclk`/`hocclk`, perintah 8 SetOverride)
+  bila ada, supaya ditahan olehnya; kalau tidak, `clkrst` langsung seperti
+  sebelumnya. Baca-ulang 4 detik setelah diterapkan dicatat
+  (`CPU/GPU clock after 4 s: N MHz now`) untuk melihat apakah menempel.
+- Ambang resolusi dinamis turun: 8 ms menunggu GPU (dulu 12 ms).
+- Teks kredit menu utama: abu gelap, bold, tanpa pita latar.
+
 ## Risiko yang sudah terlihat
 
 | Risiko | Catatan |

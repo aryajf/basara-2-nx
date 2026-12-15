@@ -358,7 +358,43 @@ constexpr uint32_t kGpuRates[] = {0, 384000000u, 460800000u, 614400000u, 7680000
 uint32_t g_clockOriginal[2] = {0, 0};  // CPU, GPU as found
 bool g_clockTouched[2] = {false, false};
 
+// A clock manager (sys-clk, Horizon OC) keeps its own targets and sets them
+// back within a second of anything set behind its back (testing run 27: the
+// GPU asked for 460 MHz showed as stock in Horizon OC, the battle GPU-bound at
+// 14 ms a frame). Its IPC takes an override it then holds: "sysclk" (cmd 8,
+// module 0 CPU 1 GPU, Hz; 0 clears), also tried under the fork's own name.
+// Not there: clkrst/pcv direct, as before.
+bool sysclk_override(int which, uint32_t hz) {
+    static Service service;
+    static int state = 0;  // 0 not tried, 1 connected, 2 none
+    if (state == 0) {
+        state = 2;
+        for (const char* name : {"sysclk", "hocclk"}) {
+            if (R_SUCCEEDED(smGetService(&service, name))) {
+                state = 1;
+                log_line("clock manager service '%s' found: overrides go through it", name);
+                break;
+            }
+        }
+    }
+    if (state != 1) {
+        return false;
+    }
+    struct {
+        uint32_t module, hz;
+    } args = {static_cast<uint32_t>(which), hz};
+    const Result rc = serviceDispatchIn(&service, 8, args);
+    if (R_FAILED(rc)) {
+        log_line("clock manager: override refused (rc 0x%X)", static_cast<unsigned>(rc));
+        return false;
+    }
+    return true;
+}
+
 bool clock_rate(int which, uint32_t* get, uint32_t set) {
+    if (!get && sysclk_override(which, set)) {
+        return true;  // (held by the clock manager)
+    }
     Result rc;
     if (hosversionAtLeast(8, 0, 0)) {
         rc = clkrstInitialize();
@@ -384,6 +420,14 @@ bool clock_rate(int which, uint32_t* get, uint32_t set) {
     return R_SUCCEEDED(rc);
 }
 
+// the system's own again: the clock manager's override cleared, or the rate
+// found put back directly
+void release_clock(int which) {
+    if (!sysclk_override(which, 0)) {
+        clock_rate(which, nullptr, g_clockOriginal[which]);
+    }
+}
+
 void apply_clocks() {
     for (int which = 0; which < 2; ++which) {
         const int choice = std::clamp(g_graphic[which == 0 ? kGfxCpuClock : kGfxGpuClock].load(std::memory_order_relaxed), 0,
@@ -392,7 +436,7 @@ void apply_clocks() {
         const char* name = which == 0 ? "CPU" : "GPU";
         if (want == 0) {
             if (g_clockTouched[which]) {
-                clock_rate(which, nullptr, g_clockOriginal[which]);
+                release_clock(which);
                 g_clockTouched[which] = false;
                 log_line("%s clock back to the system's %u MHz", name, g_clockOriginal[which] / 1000000u);
             }
@@ -414,7 +458,7 @@ void apply_clocks() {
 void restore_clocks() {
     for (int which = 0; which < 2; ++which) {
         if (g_clockTouched[which]) {
-            clock_rate(which, nullptr, g_clockOriginal[which]);
+            release_clock(which);
             g_clockTouched[which] = false;
         }
     }
@@ -422,7 +466,25 @@ void restore_clocks() {
 
 // docked or undocked: the system's own rates are set again a moment later;
 // the chosen ones over them after that, against the new defaults
+void report_clocks(const char* when) {
+    for (int which = 0; which < 2; ++which) {
+        uint32_t current = 0;
+        if (clock_rate(which, &current, 0)) {
+            log_line("%s clock %s: %u MHz now", which == 0 ? "CPU" : "GPU", when, current / 1000000u);
+        }
+    }
+}
+
 void watch_clocks(uint64_t now) {
+    // read back once, a few seconds after they were set: whether they stayed
+    static uint64_t verifyAt = 0;
+    if (verifyAt == 0 && (g_clockTouched[0] || g_clockTouched[1])) {
+        verifyAt = now + 4000;
+    }
+    if (verifyAt != 0 && now >= verifyAt) {
+        verifyAt = ~0ull;
+        report_clocks("after 4 s");
+    }
     static int mode = -1;
     static uint64_t reapplyAt = 0;
     static uint64_t nextCheck = 0;
@@ -1849,7 +1911,7 @@ void UpdateDynamicResolution(uint32_t gpuWaitUsPerPresent) {
     if (step == 0 && g_dynamicChangedAt != 0 && now - g_dynamicChangedAt > 60000) {
         g_dynamicHoldMs = 20000;
     }
-    if (gpuWaitUsPerPresent > 12000 && step < last) {
+    if (gpuWaitUsPerPresent > 8000 && step < last) {  // (12 ms until build 34: run 27 lost frames at 8-14)
         if (g_dynamicRaisedAt != 0 && now - g_dynamicRaisedAt < 10000) {
             g_dynamicHoldMs = std::min<uint64_t>(g_dynamicHoldMs * 2, 300000);
         }
@@ -2394,9 +2456,7 @@ void draw_start_menu(uint32_t* screen, const std::vector<uint32_t>& art, int sel
     // picture)
     {
         const std::string credit = std::string(T(T_PortBy)) + WIINX_GAME_VERSION;
-        const int bandW = text_bold_width(credit.c_str()) + 36;
-        dim_rect(screen, 0, 0, bandW, 46, 205);  // (white on a dark band: legible on any paper)
-        text_bold(c, 18, 11, credit.c_str(), rgb(255, 255, 255));
+        text_bold(c, 18, 12, credit.c_str(), rgb(52, 52, 60));  // (dark grey, bold, no band behind)
     }
     uint32_t updateColor = kWhite;
     std::string line = start_menu_update_line(&updateColor);
