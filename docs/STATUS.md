@@ -1168,3 +1168,8 @@ forwarder nx-hbloader (DEFAULT_NRO = `sdmc:/switch/basara2-nx/basara2-nx.nro`, j
 sudah dibangun di WSL (`/tmp/nxh`, `make RELEASE=1`). Sisanya: NCA program + control (ikon 256x256 dari cover-art.jpg,
 `nacptool`) + meta dengan hacPack (arsip `46620/hacpack`, sumber asli The-4n sudah dihapus) memakai prod.keys milik
 pengguna (Ryujinx), lalu NSP. Catatan: aplikasi tidak bisa memakai core 3 dengan pasti; kode game hanya mem-pin core 0-2.
+
+NSP forwarder dibuat (2026-12-16, belum diuji di konsol): `output/nsp/Sengoku Basara 2 Heroes [0100BA5A0A2B2000].nsp`
+(690 KB: program, control dan meta NCA; hacPack, prod.keys Ryujinx milik pengguna; git-ignored). Forwarder membuka
+`sdmc:/switch/basara2-nx/basara2-nx.nro`. NPDM: address space 39-bit (tipe 3), core mask 0-3. NCA bertanda tangan nol:
+memerlukan sigpatches saat instal (DBI).
