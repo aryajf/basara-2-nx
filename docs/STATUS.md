@@ -1015,6 +1015,26 @@ kamera terbalik dari yang diharapkan.
   `version`, cmake/game patch 0005, `WIINX_GAME_VERSION` untuk menu dan updater);
   updater menganggap rilis bertag `v0.1.0`/`0.1.0` sama dengan versi berjalan.
 
+## Uji ke-25 (build ke-31, v0.1.0): render thread penghambat di pertarungan ramai
+
+Log `testing_logs/run25/`. Clock CPU 1785 MHz bekerja (`CPU clock 1785 MHz (the
+system's 1020)` saat start; kembali ke 1020 saat "Sistem"). Pertarungan ramai
+tetap 27-40 fps dengan thread render 97% sibuk (display list: 29.700 per 60
+frame, 32 MB; 1.632 dari 1.822 ms per 60 frame; commands 1.106 ms, GPU draws
+613 ms; GPU sendiri tidak penuh). Profil thread render: `RunDraw` 23%,
+`texture_for` 16%, `ConvertVertices` 10%, `memmove` 7% (5% dari salinan
+`draw_converted` ke memori GPU), `draw_staged` 5%.
+
+## Build ke-32 (belum diuji; NRO `53f77eb1a577…`)
+
+- `texture_for` (patch 0005): memo 512 entri per frame (alamat, ukuran, format,
+  palet, invalidasi, epoch salinan EFB) menghindari pembacaan memori guest,
+  hash kunci dan pencarian peta untuk tekstur yang sama di draw berikutnya.
+- Clock GPU: 384, 460, 614, 768 MHz (306/406 bukan langkah valid GPU Switch).
+- Berikutnya (PLAN 5b.13): konversi vertex langsung ke memori GPU tanpa salinan
+  `draw_converted`; cache hasil konversi display list model antar frame;
+  memecah thread render (decode dan kirim GPU).
+
 ## Risiko yang sudah terlihat
 
 | Risiko | Catatan |

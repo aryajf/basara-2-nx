@@ -1394,7 +1394,7 @@ index 61e47aa..89b166f 100644
  void gx_frame_done();
  // The next draw binds everything again, whatever changed: a new frame (its
 diff --git a/src/platform/gpu/dk_gx_renderer_switch.cpp b/src/platform/gpu/dk_gx_renderer_switch.cpp
-index 2a8d22c..c7ac764 100644
+index 2a8d22c..25ec382 100644
 --- a/src/platform/gpu/dk_gx_renderer_switch.cpp
 +++ b/src/platform/gpu/dk_gx_renderer_switch.cpp
 @@ -11,6 +11,13 @@
@@ -1471,7 +1471,58 @@ index 2a8d22c..c7ac764 100644
    }
    return slot.get();
  }
-@@ -347,16 +384,27 @@ TextureView* texture_for(const State& state, const TexMap& map, const CommandPro
+@@ -284,7 +321,50 @@ void texture_failed(const char* why, const TexMap& map, uint32_t a, uint32_t b)
+       static_cast<uint32_t>(map.tlutTmem), static_cast<uint32_t>(map.tlutFormat), a, b);
+ }
+ 
++// What the draws of a frame have asked texture_for already: a model draws
++// its parts one strip at a time with the same few textures, and each asked the
++// guest's memory for the texture's bytes, hashed its key and looked it up
++// (16% of the render thread in a battle, testing run 25). A map seen this
++// frame, under the same invalidations and palette, with no EFB copy made since
++// (g_texEpoch), is the view it was.
++uint32_t g_texEpoch = 1;
++struct TexMemo {
++  uint32_t address = 0, shape = 0, format = 0, tlutTmem = 0, tlutAddress = 0, tlutEntries = 0;
++  uint32_t frame = ~0u, invalidation = 0, epoch = 0;
++  TextureView* view = nullptr;
++};
++TexMemo g_texMemo[512];
++
++TextureView* texture_for_uncached(const State& state, const TexMap& map, const CommandProcessor::Memory& memory);
++
+ TextureView* texture_for(const State& state, const TexMap& map, const CommandProcessor::Memory& memory) {
++  if (!memory || map.address == 0) {
++    return nullptr;
++  }
++  const uint32_t shape = static_cast<uint32_t>(map.width) | static_cast<uint32_t>(map.height) << 16;
++  const uint32_t format = static_cast<uint32_t>(map.format) | static_cast<uint32_t>(map.mips) << 8 |
++                          static_cast<uint32_t>(map.tlutFormat) << 16;
++  TlutLoad load;
++  if (IsPaletted(map.format)) {
++    load = state.Tlut(map.tlutTmem);
++  }
++  TexMemo& memo = g_texMemo[((map.address >> 5) ^ (shape * 31u) ^ (format * 7u) ^ (map.tlutTmem * 131u)) & 511u];
++  const uint32_t invalidation = state.TexInvalidations();
++  if (memo.view && memo.frame == g_frame && memo.invalidation == invalidation && memo.epoch == g_texEpoch &&
++      memo.address == map.address && memo.shape == shape && memo.format == format && memo.tlutTmem == map.tlutTmem &&
++      memo.tlutAddress == load.address && memo.tlutEntries == load.entries) {
++    return memo.view;
++  }
++  TextureView* view = texture_for_uncached(state, map, memory);
++  // (an EFB copy's view is the copy's own to keep: not remembered here)
++  if (view && g_efbCopies.find(map.address) == g_efbCopies.end()) {
++    memo = TexMemo{map.address, shape, format, map.tlutTmem, load.address, load.entries,
++                   g_frame,     invalidation, g_texEpoch, view};
++  }
++  return view;
++}
++
++TextureView* texture_for_uncached(const State& state, const TexMap& map, const CommandProcessor::Memory& memory) {
+   if (!memory || map.address == 0) {
+     return nullptr;
+   }
+@@ -347,16 +427,27 @@ TextureView* texture_for(const State& state, const TexMap& map, const CommandPro
      slot->lastUsed = g_frame;
      return &slot->view;
    }
@@ -1500,7 +1551,7 @@ index 2a8d22c..c7ac764 100644
      full = whole();
      if (slot->full == full) {
        slot->contents = contents;
-@@ -365,6 +413,7 @@ TextureView* texture_for(const State& state, const TexMap& map, const CommandPro
+@@ -365,6 +456,7 @@ TextureView* texture_for(const State& state, const TexMap& map, const CommandPro
        return &slot->view;
      }
    } else if (slot && slot->contents == contents) {
@@ -1508,7 +1559,7 @@ index 2a8d22c..c7ac764 100644
      slot->lastUsed = slot->checkedFrame = g_frame;
      return &slot->view;
    }
-@@ -499,6 +548,10 @@ void gx_frame_done() {
+@@ -499,6 +591,10 @@ void gx_frame_done() {
    if (g_frame % 60 != 0) {
      return;
    }
@@ -1519,7 +1570,15 @@ index 2a8d22c..c7ac764 100644
    for (auto it = g_textures.begin(); it != g_textures.end();) {
      if (g_frame - it->second->lastUsed > kEvictAge) {
        destroy(it->second->view);
-@@ -713,6 +766,332 @@ void efb_copy(uint32_t address, uint32_t width, uint32_t height, const Texture&
+@@ -632,6 +728,7 @@ void efb_copy(uint32_t address, uint32_t width, uint32_t height, const Texture&
+   if (address == 0 || width == 0 || height == 0 || source.width == 0 || source.height == 0) {
+     return;
+   }
++  ++g_texEpoch;  // (a texture drawn from this address earlier in the frame is not what is there now)
+   auto& slot = g_efbCopies[address];
+   if (!slot || slot->width != width || slot->height != height) {
+     if (slot) {
+@@ -713,6 +810,332 @@ void efb_copy(uint32_t address, uint32_t width, uint32_t height, const Texture&
    slot->ram = ram_hash(memory, address, width, height);
  }
  
@@ -1852,7 +1911,7 @@ index 2a8d22c..c7ac764 100644
  void shutdown_gx() {
    for (auto& [key, cached] : g_textures) {
      destroy(cached->view);
-@@ -1334,9 +1713,10 @@ bool draw_gx(const State& state, const Draw& draw, uint32_t width, uint32_t heig
+@@ -1334,9 +1757,10 @@ bool draw_gx(const State& state, const Draw& draw, uint32_t width, uint32_t heig
    // the vertices, converted where the GPU reads them
    const uint32_t vertexBytes = static_cast<uint32_t>(draw.count * kVertexFloats * sizeof(float));
    Allocation vertices = stage(vertexBytes, 16);

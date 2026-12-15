@@ -261,8 +261,8 @@ constexpr GraphicChoice kGraphicChoices[] = {
     {"fps_cap", T_FpsCap, {kLiteral, kLiteral}, {"60", "30"}, 2, 0, {T_FpsCapDesc0, T_FpsCapDesc1}},
     {"cpu_clock", T_CpuClock, {T_ClockSystem, kLiteral, kLiteral, kLiteral}, {nullptr, "1224 MHz", "1581 MHz", "1785 MHz"},
      4, 3, {T_CpuClockDesc0, T_CpuClockDesc1}},
-    {"gpu_clock", T_GpuClock, {T_ClockSystem, kLiteral, kLiteral, kLiteral}, {nullptr, "460 MHz", "614 MHz", "768 MHz"}, 4,
-     0, {T_GpuClockDesc0, T_GpuClockDesc1}},
+    {"gpu_clock", T_GpuClock, {T_ClockSystem, kLiteral, kLiteral, kLiteral, kLiteral},
+     {nullptr, "384 MHz", "460 MHz", "614 MHz", "768 MHz"}, 5, 0, {T_GpuClockDesc0, T_GpuClockDesc1}},
     {"camera_x", T_CameraX, {T_CamGame, T_CamInverted}, {}, 2, 1, {T_CameraDesc0, T_CameraDesc1}, true},
     {"camera_y", T_CameraY, {T_CamGame, T_CamInverted}, {}, 2, 1, {T_CameraDesc0, T_CameraDesc1}, true},
     {"dynamic_res", T_DynamicRes, {T_On, T_Off}, {}, 2, 0, {T_DynamicResDesc0, T_DynamicResDesc1}},
@@ -353,7 +353,7 @@ std::atomic<uint64_t> g_shotAt{0};          // ms: a screenshot of the first fra
 // and when the console is docked or undocked (the system sets its own then,
 // and the chosen ones are set again).
 constexpr uint32_t kCpuRates[] = {0, 1224000000u, 1581000000u, 1785000000u};
-constexpr uint32_t kGpuRates[] = {0, 460800000u, 614400000u, 768000000u};
+constexpr uint32_t kGpuRates[] = {0, 384000000u, 460800000u, 614400000u, 768000000u};
 uint32_t g_clockOriginal[2] = {0, 0};  // CPU, GPU as found
 bool g_clockTouched[2] = {false, false};
 
@@ -385,7 +385,8 @@ bool clock_rate(int which, uint32_t* get, uint32_t set) {
 
 void apply_clocks() {
     for (int which = 0; which < 2; ++which) {
-        const int choice = std::clamp(g_graphic[which == 0 ? kGfxCpuClock : kGfxGpuClock].load(std::memory_order_relaxed), 0, 3);
+        const int choice = std::clamp(g_graphic[which == 0 ? kGfxCpuClock : kGfxGpuClock].load(std::memory_order_relaxed), 0,
+                                      which == 0 ? 3 : 4);
         const uint32_t want = which == 0 ? kCpuRates[choice] : kGpuRates[choice];
         const char* name = which == 0 ? "CPU" : "GPU";
         if (want == 0) {
