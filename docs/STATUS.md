@@ -1083,6 +1083,23 @@ Jadi di sini batasnya GPU di 1280x720 (307 MHz), bukan CPU. Pengaturan pemain:
 - Ambang resolusi dinamis turun: 8 ms menunggu GPU (dulu 12 ms).
 - Teks kredit menu utama: abu gelap, bold, tanpa pita latar.
 
+## Build ke-35 (belum diuji; dua thread render)
+
+- **Draw pipe** (patch 0005, `gx_native_switch.cpp`): thread render hanya
+  mem-parsing perintah dan mengonversi vertex; setiap batch (vertex dan indeks
+  dipindah, `State` disalin, flag dirty ikut sebagai delta sejak batch
+  sebelumnya) diserahkan ke thread kedua (core 1, prioritas 0x2F, di bawah thread
+  audio dan disc) yang memanggil `dk::draw_converted`. Antrean 8 slot.
+  Operasi lain yang menyentuh GPU (buka pass, copy EFB/display, present,
+  snapshot) menunggu antrean kosong (`pipe_drain`) dulu, jadi tidak pernah
+  tumpang tindih dengan draw. Dinyalakan di GRAPHIC → "Render threads: 2
+  threads" (bawaan; "1 thread" = jalur lama). `boot.log`: `draw pipe thread
+  started`.
+- Cache hasil konversi display list antar frame: tidak dibuat. Array posisi
+  dan normal model berkulit ditulis ulang game tiap frame (kernel skinning),
+  dan memvalidasinya (hash byte array) sama mahalnya dengan mengonversi;
+  hanya geometri statis yang bisa di-cache, dan itu kecil.
+
 ## Risiko yang sudah terlihat
 
 | Risiko | Catatan |

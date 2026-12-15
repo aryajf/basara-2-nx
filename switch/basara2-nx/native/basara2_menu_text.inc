@@ -196,6 +196,11 @@ enum TextId : int {
     T_UpscaleDesc0,
     T_UpscaleDesc1,
     T_PortBy,
+    T_RenderThreads,
+    T_RenderThreadsOne,
+    T_RenderThreadsTwo,
+    T_RenderThreadsDesc0,
+    T_RenderThreadsDesc1,
     T_Count
 };
 
@@ -472,6 +477,11 @@ constexpr TextRow kTextRows[] = {
     {T_UpscaleDesc0, {"Draws the game smaller and enlarges it: FSR 1 keeps edges sharp.", "Game digambar lebih kecil lalu diperbesar: FSR 1 menjaga tepi tetap tajam.", "小さく描画して拡大します: FSR 1は輪郭を鮮明に保ちます。", "Рисует меньше и увеличивает: FSR 1 сохраняет чёткость краёв."}},
     {T_UpscaleDesc1, {"Quality and Bilinear: 2/3 size; Performance: 1/2 size.", "Quality dan Bilinear: 2/3 ukuran; Performance: 1/2 ukuran.", "Quality・Bilinear: 2/3サイズ、Performance: 1/2サイズ。", "Quality и Bilinear: 2/3 размера; Performance: 1/2."}},
     {T_PortBy, {"Port by Javscode   v", "Port by Javscode   v", "Port by Javscode   v", "Port by Javscode   v"}},
+    {T_RenderThreads, {"Render threads", "Thread render", "描画スレッド", "Потоки рендера"}},
+    {T_RenderThreadsOne, {"1 thread", "1 thread", "1スレッド", "1 поток"}},
+    {T_RenderThreadsTwo, {"2 threads", "2 thread", "2スレッド", "2 потока"}},
+    {T_RenderThreadsDesc0, {"2 threads: the GPU draws are sent on a second thread", "2 thread: draw GPU dikirim di thread kedua", "2スレッド: GPU描画を2本目のスレッドで送信", "2 потока: отрисовка GPU идёт во втором потоке"}},
+    {T_RenderThreadsDesc1, {"while the first reads the game's commands (faster).", "selagi yang pertama membaca perintah game (lebih cepat).", "1本目はゲームのコマンドを読み取ります（高速）。", "пока первый читает команды игры (быстрее)."}},
 };
 
 constexpr bool TextRowsInOrder() {

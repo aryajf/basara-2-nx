@@ -267,6 +267,8 @@ constexpr GraphicChoice kGraphicChoices[] = {
     {"camera_x", T_CameraX, {T_CamGame, T_CamInverted}, {}, 2, 1, {T_CameraDesc0, T_CameraDesc1}, true},
     {"camera_y", T_CameraY, {T_CamGame, T_CamInverted}, {}, 2, 1, {T_CameraDesc0, T_CameraDesc1}, true},
     {"dynamic_res", T_DynamicRes, {T_On, T_Off}, {}, 2, 0, {T_DynamicResDesc0, T_DynamicResDesc1}},
+    {"render_threads", T_RenderThreads, {T_RenderThreadsOne, T_RenderThreadsTwo}, {}, 2, 1,
+     {T_RenderThreadsDesc0, T_RenderThreadsDesc1}},
     {"upscale", T_Upscale, {T_Off, kLiteral, kLiteral, kLiteral, kLiteral},
      {nullptr, "Bilinear", "Bilinear + Sharpen", "FSR 1 Performance", "FSR 1 Quality"}, 5, 0,
      {T_UpscaleDesc0, T_UpscaleDesc1}},
@@ -292,6 +294,7 @@ enum GraphicIndex : int {
     kGfxCameraX,
     kGfxCameraY,
     kGfxDynamicRes,
+    kGfxRenderThreads,
     kGfxUpscale
 };
 
@@ -339,7 +342,7 @@ std::atomic<int> g_resolution[2] = {{0}, {0}};
 std::atomic<uint64_t> g_profileUntil{0};  // ms: the profile runs until then
 std::atomic<bool> g_autoProfile{true};
 // (the defaults, as kGraphicChoices has them, until the settings are read)
-std::atomic<int> g_graphic[kGraphicCount] = {{0}, {0}, {0}, {0}, {0}, {0}, {1}, {1}, {0}, {3}, {0}, {1}, {1}, {0}, {0}};
+std::atomic<int> g_graphic[kGraphicCount] = {{0}, {0}, {0}, {0}, {0}, {0}, {1}, {1}, {0}, {3}, {0}, {1}, {1}, {0}, {1}, {0}};
 std::atomic<bool> g_traceRequested{false};  // a GX trace of the next frame
 std::atomic<uint64_t> g_controllersAt{0};  // ms: the controller screen from then on (0: not asked)
 std::atomic<uint64_t> g_shotAt{0};          // ms: a screenshot of the first frame after it (0: none)
@@ -2091,7 +2094,8 @@ extern "C" uint32_t WiinxPortMenuGraphicsOptions() {
     const uint32_t sharpen = upscale == 2 ? std::max<uint32_t>(get(kGfxSharpen), 1u) : get(kGfxSharpen);
     const uint32_t fsr = upscale == 3 || upscale == 4 ? 1u : 0u;
     return (get(kGfxTexFilter) & 3u) | (get(kGfxAniso) & 7u) << 2 | (get(kGfxTexLod) & 7u) << 5 |
-           (get(kGfxFastTextures) & 1u) << 8 | (get(kGfxAntiAlias) & 1u) << 9 | (sharpen & 3u) << 10 | fsr << 12;
+           (get(kGfxFastTextures) & 1u) << 8 | (get(kGfxAntiAlias) & 1u) << 9 | (sharpen & 3u) << 10 | fsr << 12 |
+           (get(kGfxRenderThreads) & 1u) << 13;
 }
 
 extern "C" bool WiinxPortMenuScreenshotRequested() {
