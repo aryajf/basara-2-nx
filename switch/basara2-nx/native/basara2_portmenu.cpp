@@ -2335,7 +2335,11 @@ void draw_start_menu(uint32_t* screen, const std::vector<uint32_t>& art, int sel
     }
     // who ported it and which version, small, top left (drawn here, not in the
     // picture)
-    text_half(c, 16, 10, (std::string(T(T_PortBy)) + WIINX_GAME_VERSION).c_str(), rgb(40, 40, 48));
+    {
+        const std::string credit = std::string(T(T_PortBy)) + WIINX_GAME_VERSION;
+        c.text(18 + kU, 14 + kU, credit.c_str(), rgb(255, 255, 255));  // (a light edge under it)
+        c.text(18, 14, credit.c_str(), rgb(24, 24, 32));
+    }
     uint32_t updateColor = kWhite;
     std::string line = start_menu_update_line(&updateColor);
     if (!note.empty()) {
