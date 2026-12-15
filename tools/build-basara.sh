@@ -187,6 +187,8 @@ if [ -n "$stage" ]; then
     # The splash picture (tools/make-splash.ps1 from splashscreen.jpg): read
     # by native/basara2_splash.cpp; without it the boot text shows instead.
     [ -f "$template/splash.rgba" ] && cp "$template/splash.rgba" "$out/"
+    # The stable settings profile, beside (not over) the player's own port_settings.ini
+    [ -f "$template/port_settings.stable.ini" ] && cp "$template/port_settings.stable.ini" "$out/"
     # The start menu (native/basara2_portmenu.cpp, WiinxBootMenu): its picture
     # (tools/make-menu-art.ps1 from main-menu.jpg) and music (main-menu.mp3 in
     # the repo's root), neither committed; without them a plain background and

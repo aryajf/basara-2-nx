@@ -45,6 +45,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstdarg>
 #include <cstdint>
 #include <cstdio>
@@ -2294,6 +2295,61 @@ void dim_rect(uint32_t* screen, int x0, int y0, int w, int h, uint32_t alpha) {
     }
 }
 
+// text at 1.5 times the menu font's size, bold (each glyph drawn twice a
+// pixel apart): the glyph's alpha sampled bilinearly at a stretched grid
+void text_bold(Canvas& c, int x, int y, const char* s, uint32_t color) {
+    while (*s) {
+        const uint32_t codepoint = next_codepoint(s);
+        const MenuGlyph* g = glyph_of(codepoint);
+        if (!g) {
+            g = glyph_of('?');
+        }
+        if (!g) {
+            x += 12 * kU;
+            continue;
+        }
+        const int outW = g->width * 3 / 2 + 1, outH = kMenuFontHeight * 3 / 2 + 1;
+        for (int oy = 0; oy < outH; ++oy) {
+            const float sy = (oy + 0.5f) * (2.0f / 3.0f) - 0.5f;
+            const int y0 = static_cast<int>(std::floor(sy));
+            const float fy = sy - y0;
+            for (int ox = 0; ox < outW; ++ox) {
+                const float sx = (ox + 0.5f) * (2.0f / 3.0f) - 0.5f;
+                const int x0 = static_cast<int>(std::floor(sx));
+                const float fx = sx - x0;
+                const auto at = [&](int gx, int gy) -> float {
+                    return gx < 0 || gy < 0 || gx >= g->width || gy >= kMenuFontHeight
+                               ? 0.0f
+                               : kMenuGlyphAlpha[g->offset + gy * g->width + gx];
+                };
+                const float a = (at(x0, y0) * (1 - fx) + at(x0 + 1, y0) * fx) * (1 - fy) +
+                                (at(x0, y0 + 1) * (1 - fx) + at(x0 + 1, y0 + 1) * fx) * fy;
+                if (a < 1.0f) {
+                    continue;
+                }
+                const uint32_t alpha = static_cast<uint32_t>(std::min(a * 1.15f, 255.0f));
+                for (int bold = 0; bold < 2; ++bold) {  // (a second copy a pixel to the right)
+                    const int px = x + ox + bold, py = y + oy;
+                    if (px >= 0 && px < c.width && py >= 0 && py < c.height) {
+                        uint32_t& pixel = c.pixels[py * c.width + px];
+                        pixel = blend(pixel, color, alpha);
+                    }
+                }
+            }
+        }
+        x += g->advance * 3 / 2 + 1;
+    }
+}
+
+int text_bold_width(const char* s) {
+    int width = 0;
+    while (*s) {
+        const MenuGlyph* g = glyph_of(next_codepoint(s));
+        width += (g ? g->advance : 8 * kU) * 3 / 2 + 1;
+    }
+    return width + 1;
+}
+
 // text at half the menu font's size: each glyph's alpha averaged over 2x2
 void text_half(Canvas& c, int x, int y, const char* s, uint32_t color) {
     while (*s) {
@@ -2338,8 +2394,9 @@ void draw_start_menu(uint32_t* screen, const std::vector<uint32_t>& art, int sel
     // picture)
     {
         const std::string credit = std::string(T(T_PortBy)) + WIINX_GAME_VERSION;
-        c.text(18 + kU, 14 + kU, credit.c_str(), rgb(255, 255, 255));  // (a light edge under it)
-        c.text(18, 14, credit.c_str(), rgb(24, 24, 32));
+        const int bandW = text_bold_width(credit.c_str()) + 36;
+        dim_rect(screen, 0, 0, bandW, 46, 205);  // (white on a dark band: legible on any paper)
+        text_bold(c, 18, 11, credit.c_str(), rgb(255, 255, 255));
     }
     uint32_t updateColor = kWhite;
     std::string line = start_menu_update_line(&updateColor);

@@ -63,10 +63,10 @@ index d191bf5..0f7c898 100644
      nx_generate_nacp(${WIINX_GAME_NAME}.nacp
          NAME "${_wiinx_display}" AUTHOR "${_wiinx_author}" VERSION "${_wiinx_version}")
 diff --git a/include/wiinx/format/gx/command.hpp b/include/wiinx/format/gx/command.hpp
-index 438c68d..46b1908 100644
+index 438c68d..7a2c3fb 100644
 --- a/include/wiinx/format/gx/command.hpp
 +++ b/include/wiinx/format/gx/command.hpp
-@@ -36,6 +36,9 @@ struct Draw {
+@@ -36,8 +36,15 @@ struct Draw {
      std::uint8_t table = 0;      // the vertex attribute table (GX_VTXFMT0..7)
      std::uint16_t count = 0;
      VertexFormat format;         // every present attribute direct
@@ -75,8 +75,25 @@ index 438c68d..46b1908 100644
 +    const ConversionPlan* plan = nullptr;
      const std::uint8_t* records = nullptr;
      std::size_t bytes = 0;
++    // (SetFusedConversion) the records not expanded: converted with
++    // ConvertVerticesFused(*plan, *fused, count, out) - `records` and `bytes`
++    // are then the stream's, not direct records
++    const FusedSource* fused = nullptr;
  };
-@@ -67,6 +70,14 @@ class CommandProcessor {
+ 
+ class CommandProcessor {
+@@ -60,6 +67,10 @@ class CommandProcessor {
+     // Called just before the stream changes the state a draw reads (BP and XF
+     // loads, the vertex descriptor): whoever batches draws that share a state
+     // sends them before it moves on.
++    // Draws from indexed formats come with `fused` set (and not expanded)
++    // when every array they read is in memory: the caller converts them
++    // straight from the arrays. Off by default: `records` are direct then.
++    void SetFusedConversion(bool on) { mFusedConversion = on; }
+     using ChangeFn = std::function<void()>;
+     void SetBeforeChange(ChangeFn change) { mBeforeChange = std::move(change); }
+     // what the change about to happen is, while the hook runs: kind << 16 |
+@@ -67,6 +78,14 @@ class CommandProcessor {
      // from array 12..15), for counting what splits batches
      std::uint32_t ChangeCause() const { return mChangeCause; }
  
@@ -91,10 +108,12 @@ index 438c68d..46b1908 100644
    private:
      void BeforeChange(std::uint32_t cause) {
          mChangeCause = cause;
-@@ -84,11 +95,35 @@ class CommandProcessor {
+@@ -84,11 +103,39 @@ class CommandProcessor {
      std::array<std::uint32_t, 8> mVatA{}, mVatB{}, mVatC{};
      std::array<std::uint32_t, 16> mArrayBase{}, mArrayStride{};
      std::vector<std::uint8_t> mExpanded;
++    bool mFusedConversion = false;
++    FusedSource mFused;
 +    // the last window of guest memory each array was read through: a battle
 +    // frame makes thousands of draws from the same few arrays, and looking
 +    // the memory up again for each (Contains, then GetPointer) was a few
@@ -120,6 +139,8 @@ index 438c68d..46b1908 100644
 +        bool valid = false, indexed = false;
 +        std::size_t streamSize = 0, directSize = 0;
 +        ConversionPlan plan;
++        // per plan step: the attribute (in `attrs`) its data comes from
++        std::array<std::uint8_t, VaCount> stepAttr{};
 +    };
 +    mutable std::array<Layout, 8> mLayouts{};
 +    mutable std::uint8_t mLayoutValid = 0;
@@ -128,10 +149,10 @@ index 438c68d..46b1908 100644
      void LoadCP(std::uint8_t reg, std::uint32_t value);
      std::uint8_t AttrType(std::uint8_t attr) const;  // GX_NONE / DIRECT / INDEX8 / INDEX16
 diff --git a/include/wiinx/format/gx/vertex_stream.hpp b/include/wiinx/format/gx/vertex_stream.hpp
-index deba42a..646cc63 100644
+index deba42a..b7b7485 100644
 --- a/include/wiinx/format/gx/vertex_stream.hpp
 +++ b/include/wiinx/format/gx/vertex_stream.hpp
-@@ -74,4 +74,25 @@ std::size_t PackedAttrSize(std::uint8_t attr, const AttrFormat& format);
+@@ -74,4 +74,41 @@ std::size_t PackedAttrSize(std::uint8_t attr, const AttrFormat& format);
  std::size_t ConvertVertices(const VertexFormat& format, const std::uint8_t* src, std::size_t size, std::size_t count,
                              float* out);
  
@@ -155,6 +176,22 @@ index deba42a..646cc63 100644
 +// ConvertVertices with the format already read: the same result.
 +std::size_t ConvertVertices(const ConversionPlan& plan, const std::uint8_t* src, std::size_t size, std::size_t count,
 +                            float* out);
++
++// The records of a draw as the stream carries them - indexed attributes still
++// indices - with where each of the plan's steps finds its data: converted
++// straight from the arrays, where expanding the records first and converting
++// those wrote and read every vertex twice (a battle frame's RunDraw and
++// ConvertVertices were a third of the render thread, testing run 25).
++struct FusedSource {
++    std::array<std::uint8_t, VaCount> kind{};         // per plan step: 0 direct, 1 index8, 2 index16
++    std::array<std::uint16_t, VaCount> offset{};      // in a stream record: the data, or its index
++    std::array<const std::uint8_t*, VaCount> base{};  // indexed: the array's window
++    std::array<std::uint32_t, VaCount> stride{};      // indexed: the array's stride
++    std::size_t streamSize = 0;                       // a stream record's bytes
++    const std::uint8_t* records = nullptr;
++};
++// ConvertVertices of the expanded records: the same floats.
++std::size_t ConvertVerticesFused(const ConversionPlan& plan, const FusedSource& source, std::size_t count, float* out);
 +
  }  // namespace wiinx::gx
 diff --git a/src/app/main.cpp b/src/app/main.cpp
@@ -879,7 +916,7 @@ index 06e8488..66dd2de 100644
  constexpr uint32_t kFpscrFx = 1u << 31;
  constexpr uint32_t kFpscrFex = 1u << 30;
 diff --git a/src/format/gx/command.cpp b/src/format/gx/command.cpp
-index 07dd6bf..9ff1820 100644
+index 07dd6bf..908114b 100644
 --- a/src/format/gx/command.cpp
 +++ b/src/format/gx/command.cpp
 @@ -28,8 +28,21 @@ namespace {
@@ -914,7 +951,7 @@ index 07dd6bf..9ff1820 100644
      }
      if (reg == 0x50 || reg == 0x60) {
          mVcdSet = true;
-@@ -144,48 +158,65 @@ void CommandProcessor::LoadIndexed(std::uint8_t cmd, std::uint32_t value) {
+@@ -144,48 +158,83 @@ void CommandProcessor::LoadIndexed(std::uint8_t cmd, std::uint32_t value) {
      }
  }
  
@@ -981,6 +1018,24 @@ index 07dd6bf..9ff1820 100644
      }
 +    if (layout.valid) {
 +        layout.plan = PrepareConversion(format);
++        // each step of the plan from the attribute whose direct data it reads
++        // (the plan's offsets are into the direct record: the running sum of
++        // the attributes' direct sizes)
++        std::array<std::uint16_t, VaCount> directOffset{};
++        std::uint16_t running = 0;
++        for (unsigned k = 0; k < layout.count; ++k) {
++            directOffset[k] = running;
++            running = static_cast<std::uint16_t>(running + layout.attrs[k].size);
++        }
++        for (unsigned i = 0; i < layout.plan.count; ++i) {
++            layout.stepAttr[i] = 0xFF;
++            for (unsigned k = 0; k < layout.count; ++k) {
++                if (directOffset[k] == layout.plan.steps[i].offset) {
++                    layout.stepAttr[i] = static_cast<std::uint8_t>(k);
++                    break;
++                }
++            }
++        }
 +    }
 +    mLayoutValid |= static_cast<std::uint8_t>(1u << table);
 +    return layout;
@@ -1010,7 +1065,7 @@ index 07dd6bf..9ff1820 100644
      if (directSize == 0 && draw.count != 0) {
          return false;
      }
-@@ -196,17 +227,18 @@ bool CommandProcessor::RunDraw(std::uint8_t cmd, const std::uint8_t* data, std::
+@@ -196,17 +245,18 @@ bool CommandProcessor::RunDraw(std::uint8_t cmd, const std::uint8_t* data, std::
      const std::uint8_t* in = data + pos;
      pos += streamBytes;
  
@@ -1032,7 +1087,7 @@ index 07dd6bf..9ff1820 100644
              if (a.type == kDirect) {
                  continue;
              }
-@@ -216,21 +248,43 @@ bool CommandProcessor::RunDraw(std::uint8_t cmd, const std::uint8_t* data, std::
+@@ -216,21 +266,75 @@ bool CommandProcessor::RunDraw(std::uint8_t cmd, const std::uint8_t* data, std::
                  highest = index > highest ? index : highest;
              }
              const std::uint32_t array = a.attr - VaPos;
@@ -1055,6 +1110,38 @@ index 07dd6bf..9ff1820 100644
 +            mWindowAddress[array] = address;
 +            mWindowLength[array] = window ? length : 0;
 +            bases[i] = window;
++        }
++        // Converted straight from the arrays when every one is in memory (and
++        // every step has its attribute): no expanded copy
++        bool fused = mFusedConversion && draw.plan->stride != 0;
++        for (unsigned i = 0; i < attrCount && fused; ++i) {
++            fused = layout.attrs[i].type == kDirect || bases[i] != nullptr;
++        }
++        for (unsigned i = 0; i < layout.plan.count && fused; ++i) {
++            fused = layout.stepAttr[i] != 0xFF;
++        }
++        if (fused) {
++            mFused.streamSize = streamSize;
++            mFused.records = in;
++            for (unsigned i = 0; i < layout.plan.count; ++i) {
++                const unsigned k = layout.stepAttr[i];
++                const LayoutAttr& a = layout.attrs[k];
++                mFused.offset[i] = a.offset;
++                if (a.type == kDirect) {
++                    mFused.kind[i] = 0;
++                } else {
++                    mFused.kind[i] = a.type == kIndex8 ? 1 : 2;
++                    mFused.base[i] = bases[k];
++                    mFused.stride[i] = mArrayStride[a.attr - VaPos];
++                }
++            }
++            draw.records = in;
++            draw.bytes = streamBytes;
++            draw.fused = &mFused;
++            if (mDraw) {
++                mDraw(draw);
++            }
++            return true;
 +        }
 +        // (grown only: resized down and up again, every other draw zero-filled
 +        // what is then written over anyway)
@@ -1081,7 +1168,7 @@ index 07dd6bf..9ff1820 100644
                                                          : nullptr;
                      if (src) {
                          CopySmall(out, src, a.size);
-@@ -242,7 +296,7 @@ bool CommandProcessor::RunDraw(std::uint8_t cmd, const std::uint8_t* data, std::
+@@ -242,7 +346,7 @@ bool CommandProcessor::RunDraw(std::uint8_t cmd, const std::uint8_t* data, std::
              }
          }
          draw.records = mExpanded.data();
@@ -1091,7 +1178,7 @@ index 07dd6bf..9ff1820 100644
      if (mDraw) {
          mDraw(draw);
 diff --git a/src/format/gx/vertex_stream.cpp b/src/format/gx/vertex_stream.cpp
-index 6eaa9e8..1ab59ea 100644
+index 6eaa9e8..fbca656 100644
 --- a/src/format/gx/vertex_stream.cpp
 +++ b/src/format/gx/vertex_stream.cpp
 @@ -123,18 +123,61 @@ std::size_t PackedVertexSize(const VertexFormat& format) {
@@ -1186,7 +1273,7 @@ index 6eaa9e8..1ab59ea 100644
          } else if (attr <= 8) {
              // per-vertex texture matrices: not used by the shader yet
          } else if (attr == VaClr0 || attr == VaClr1) {
-@@ -169,50 +216,73 @@ std::size_t ConvertVertices(const VertexFormat& format, const std::uint8_t* src,
+@@ -169,50 +216,161 @@ std::size_t ConvertVertices(const VertexFormat& format, const std::uint8_t* src,
                  case CompType::F32: s.scale = 1.0f; break;
                  }
              }
@@ -1237,7 +1324,6 @@ index 6eaa9e8..1ab59ea 100644
 -            } else {
 -                // only the low six bits pick a matrix row, as on the hardware (Wiicompiled #376)
 -                v[30] = a[0] & 0x3fu;
--            }
 +    const std::size_t n = count < size / stride ? count : size / stride;
 +    // every vertex cleared (white where it has no colour), then each attribute
 +    // read for all of them with its reader chosen once - not a switch per
@@ -1247,14 +1333,10 @@ index 6eaa9e8..1ab59ea 100644
 +        std::memset(o, 0, kVertexFloats * sizeof(float));
 +        if (plan.white0) {
 +            o[6] = o[7] = o[8] = o[9] = 1.0f;
-         }
--        if (white0) {
--            v[6] = v[7] = v[8] = v[9] = 1.0f;
++        }
 +        if (plan.white1) {
 +            o[10] = o[11] = o[12] = o[13] = 1.0f;
-         }
--        if (white1) {
--            v[10] = v[11] = v[12] = v[13] = 1.0f;
++        }
 +    }
 +    for (unsigned i = 0; i < plan.count; ++i) {
 +        const ConversionStep& s = plan.steps[i];
@@ -1277,16 +1359,108 @@ index 6eaa9e8..1ab59ea 100644
 +            // only the low six bits pick a matrix row, as on the hardware (Wiicompiled #376)
 +            for (std::size_t v = 0; v < n; ++v, p += stride, o += kVertexFloats) {
 +                o[0] = static_cast<float>(p[0] & 0x3fu);
-+            }
+             }
          }
-     }
--    return done;
+-        if (white0) {
+-            v[6] = v[7] = v[8] = v[9] = 1.0f;
++    }
 +    return n;
 +}
 +
 +std::size_t ConvertVertices(const VertexFormat& format, const std::uint8_t* src, std::size_t size, std::size_t count,
 +                            float* out) {
 +    return ConvertVertices(PrepareConversion(format), src, size, count, out);
++}
++
++namespace {
++// `keep` components of type T from `p` into `o`
++template <CompType T, unsigned Size>
++inline void ReadComps(const std::uint8_t* p, float* o, unsigned keep, float scale) {
++    o[0] = ReadOne<T>(p, scale);
++    if (keep >= 2) {
++        o[1] = ReadOne<T>(p + Size, scale);
++        if (keep >= 3) {
++            o[2] = ReadOne<T>(p + 2 * Size, scale);
+         }
+-        if (white1) {
+-            v[10] = v[11] = v[12] = v[13] = 1.0f;
++    }
++}
++
++// each vertex's data pointer for one step, then `read` of it: Kind 0 direct
++// in the record, 1 an 8-bit index, 2 a 16-bit one into the array's window
++template <int Kind, typename Read>
++inline void ForEachVertex(const FusedSource& f, unsigned step, std::size_t n, float* o, Read read) {
++    const std::uint8_t* record = f.records + f.offset[step];
++    const std::uint8_t* base = f.base[step];
++    const std::size_t stride = f.stride[step];
++    for (std::size_t v = 0; v < n; ++v, record += f.streamSize, o += kVertexFloats) {
++        if constexpr (Kind == 0) {
++            read(record, o);
++        } else if constexpr (Kind == 1) {
++            read(base + record[0] * stride, o);
++        } else {
++            read(base + static_cast<std::size_t>(record[0] << 8 | record[1]) * stride, o);
++        }
++    }
++}
++
++template <int Kind>
++void ConvertStep(const ConversionStep& s, const FusedSource& f, unsigned step, std::size_t n, float* o) {
++    const unsigned keep = s.keep;
++    const float scale = s.scale;
++    if (s.kind == kComp) {
++        switch (static_cast<CompType>(s.type)) {
++        case CompType::U8:
++            ForEachVertex<Kind>(f, step, n, o, [&](const std::uint8_t* p, float* q) { ReadComps<CompType::U8, 1>(p, q, keep, scale); });
++            break;
++        case CompType::S8:
++            ForEachVertex<Kind>(f, step, n, o, [&](const std::uint8_t* p, float* q) { ReadComps<CompType::S8, 1>(p, q, keep, scale); });
++            break;
++        case CompType::U16:
++            ForEachVertex<Kind>(f, step, n, o, [&](const std::uint8_t* p, float* q) { ReadComps<CompType::U16, 2>(p, q, keep, scale); });
++            break;
++        case CompType::S16:
++            ForEachVertex<Kind>(f, step, n, o, [&](const std::uint8_t* p, float* q) { ReadComps<CompType::S16, 2>(p, q, keep, scale); });
++            break;
++        case CompType::F32:
++            ForEachVertex<Kind>(f, step, n, o, [&](const std::uint8_t* p, float* q) { ReadComps<CompType::F32, 4>(p, q, keep, scale); });
++            break;
++        }
++    } else if (s.kind == kColor) {
++        const ColorType type = static_cast<ColorType>(s.type);
++        ForEachVertex<Kind>(f, step, n, o, [&](const std::uint8_t* p, float* q) { ReadColor(p, type, q); });
++    } else {
++        ForEachVertex<Kind>(f, step, n, o, [&](const std::uint8_t* p, float* q) { q[0] = static_cast<float>(p[0] & 0x3fu); });
++    }
++}
++}  // namespace
++
++std::size_t ConvertVerticesFused(const ConversionPlan& plan, const FusedSource& source, std::size_t count, float* out) {
++    if (plan.stride == 0 || source.records == nullptr || out == nullptr) {
++        return 0;
++    }
++    for (std::size_t v = 0; v < count; ++v) {
++        float* o = out + v * kVertexFloats;
++        std::memset(o, 0, kVertexFloats * sizeof(float));
++        if (plan.white0) {
++            o[6] = o[7] = o[8] = o[9] = 1.0f;
++        }
++        if (plan.white1) {
++            o[10] = o[11] = o[12] = o[13] = 1.0f;
++        }
++    }
++    for (unsigned i = 0; i < plan.count; ++i) {
++        const ConversionStep& s = plan.steps[i];
++        float* o = out + s.target;
++        switch (source.kind[i]) {
++        case 0: ConvertStep<0>(s, source, i, count, o); break;
++        case 1: ConvertStep<1>(s, source, i, count, o); break;
++        default: ConvertStep<2>(s, source, i, count, o); break;
+         }
+     }
+-    return done;
++    return count;
  }
  
  }  // namespace wiinx::gx
@@ -1394,7 +1568,7 @@ index 61e47aa..89b166f 100644
  void gx_frame_done();
  // The next draw binds everything again, whatever changed: a new frame (its
 diff --git a/src/platform/gpu/dk_gx_renderer_switch.cpp b/src/platform/gpu/dk_gx_renderer_switch.cpp
-index 2a8d22c..25ec382 100644
+index 2a8d22c..32ebd17 100644
 --- a/src/platform/gpu/dk_gx_renderer_switch.cpp
 +++ b/src/platform/gpu/dk_gx_renderer_switch.cpp
 @@ -11,6 +11,13 @@
@@ -1911,7 +2085,7 @@ index 2a8d22c..25ec382 100644
  void shutdown_gx() {
    for (auto& [key, cached] : g_textures) {
      destroy(cached->view);
-@@ -1334,9 +1757,10 @@ bool draw_gx(const State& state, const Draw& draw, uint32_t width, uint32_t heig
+@@ -1334,9 +1757,11 @@ bool draw_gx(const State& state, const Draw& draw, uint32_t width, uint32_t heig
    // the vertices, converted where the GPU reads them
    const uint32_t vertexBytes = static_cast<uint32_t>(draw.count * kVertexFloats * sizeof(float));
    Allocation vertices = stage(vertexBytes, 16);
@@ -1919,13 +2093,14 @@ index 2a8d22c..25ec382 100644
    if (!vertices ||
 -      ConvertVertices(draw.format, draw.records, draw.bytes, draw.count, static_cast<float*>(vertices.cpu())) !=
 -          draw.count) {
-+      (draw.plan ? ConvertVertices(*draw.plan, draw.records, draw.bytes, draw.count, out)
-+                 : ConvertVertices(draw.format, draw.records, draw.bytes, draw.count, out)) != draw.count) {
++      (draw.fused  ? ConvertVerticesFused(*draw.plan, *draw.fused, draw.count, out)
++       : draw.plan ? ConvertVertices(*draw.plan, draw.records, draw.bytes, draw.count, out)
++                   : ConvertVertices(draw.format, draw.records, draw.bytes, draw.count, out)) != draw.count) {
      return false;
    }
    if (probing()) {
 diff --git a/src/platform/gpu/gx_native_switch.cpp b/src/platform/gpu/gx_native_switch.cpp
-index 7d88ab2..6763e49 100644
+index 7d88ab2..59c7108 100644
 --- a/src/platform/gpu/gx_native_switch.cpp
 +++ b/src/platform/gpu/gx_native_switch.cpp
 @@ -12,6 +12,7 @@
@@ -1994,7 +2169,15 @@ index 7d88ab2..6763e49 100644
    for (const uint32_t base : {0x80000000u, 0xC0000000u, 0u}) {
      const uint32_t at = physical | base;
      if (physical != 0 && Memory::Contains(at, size)) {
-@@ -156,6 +183,7 @@ struct Renderer {
+@@ -132,6 +159,7 @@ struct Renderer {
+   wiinx::gx::State state;
+   wiinx::gx::CommandProcessor::Memory memory = guest_bytes;
+   wiinx::gx::CommandProcessor processor{state, memory, [this](const wiinx::gx::Draw& d) { draw(d); }};
++  Renderer() { processor.SetFusedConversion(true); }
+   std::vector<uint8_t> pending;  // FIFO bytes not yet a whole packet
+   bool passOpen = false;
+   bool framePass = false;  // the open pass is begin_frame's, on the screen
+@@ -156,6 +184,7 @@ struct Renderer {
    struct Xfb {
      uint32_t address = 0;
      dk::Texture image;
@@ -2002,7 +2185,7 @@ index 7d88ab2..6763e49 100644
      uint32_t width = 0, height = 0;
      uint32_t used = 0;  // when it was last copied into (for reuse)
    };
-@@ -184,6 +212,16 @@ struct Renderer {
+@@ -184,6 +213,16 @@ struct Renderer {
    uint16_t displayLeft = 0, displayTop = 0, displayWidth = 640, displayHeight = 480;
    dk::Texture depth;
    dk::TextureView depthView;
@@ -2019,7 +2202,88 @@ index 7d88ab2..6763e49 100644
  
    // Draws that share a state, merged into one: a menu makes thousands of tiny
    // draws a frame (a glyph, a button's corner) that differ only in their
-@@ -340,6 +378,12 @@ struct Renderer {
+@@ -215,47 +254,65 @@ struct Renderer {
+     }
+   }
+ 
+-  // `n` vertices from `base` as `primitive`, into the batch's indices
++  // `n` vertices from `base` as `primitive`, into the batch's indices. Written
++  // through a pointer into room made once: an insert of a braced list per
++  // triangle was a call to memmove each (2% of the render thread, run 25).
+   void add_indices(uint8_t primitive, uint32_t base, uint32_t n) {
+     std::vector<uint32_t>& out = batch.indices;
++    const size_t at = out.size();
++    size_t room = 0;
++    switch (primitive & 0xF8) {
++    case 0x80: case 0x88: room = static_cast<size_t>(n / 4) * 6; break;
++    case 0x90: room = static_cast<size_t>(n / 3) * 3; break;
++    case 0x98: case 0xA0: room = n >= 2 ? static_cast<size_t>(n - 2) * 3 : 0; break;
++    case 0xA8: room = static_cast<size_t>(n / 2) * 2; break;
++    case 0xB0: room = n >= 1 ? static_cast<size_t>(n - 1) * 2 : 0; break;
++    default: room = n; break;
++    }
++    if (room == 0) {
++      return;
++    }
++    out.resize(at + room);
++    uint32_t* w = out.data() + at;
+     switch (primitive & 0xF8) {
+     case 0x80: case 0x88:  // quads: (0 1 2) (0 2 3)
+-      for (uint32_t q = 0; q + 3 < n; q += 4) {
+-        out.insert(out.end(), {base + q, base + q + 1, base + q + 2, base + q, base + q + 2, base + q + 3});
++      for (uint32_t q = 0; q + 3 < n; q += 4, w += 6) {
++        w[0] = base + q, w[1] = base + q + 1, w[2] = base + q + 2;
++        w[3] = base + q, w[4] = base + q + 2, w[5] = base + q + 3;
+       }
+       break;
+     case 0x90:
+-      for (uint32_t i = 0; i + 2 < n; i += 3) {
+-        out.insert(out.end(), {base + i, base + i + 1, base + i + 2});
++      for (uint32_t i = 0; i + 2 < n; i += 3, w += 3) {
++        w[0] = base + i, w[1] = base + i + 1, w[2] = base + i + 2;
+       }
+       break;
+     case 0x98:  // strip: every other triangle turned back, as the hardware winds it
+-      for (uint32_t i = 0; i + 2 < n; ++i) {
++      for (uint32_t i = 0; i + 2 < n; ++i, w += 3) {
+         if (i & 1) {
+-          out.insert(out.end(), {base + i + 1, base + i, base + i + 2});
++          w[0] = base + i + 1, w[1] = base + i, w[2] = base + i + 2;
+         } else {
+-          out.insert(out.end(), {base + i, base + i + 1, base + i + 2});
++          w[0] = base + i, w[1] = base + i + 1, w[2] = base + i + 2;
+         }
+       }
+       break;
+     case 0xA0:  // fan
+-      for (uint32_t i = 1; i + 1 < n; ++i) {
+-        out.insert(out.end(), {base, base + i, base + i + 1});
++      for (uint32_t i = 1; i + 1 < n; ++i, w += 3) {
++        w[0] = base, w[1] = base + i, w[2] = base + i + 1;
+       }
+       break;
+     case 0xA8:
+-      for (uint32_t i = 0; i + 1 < n; i += 2) {
+-        out.insert(out.end(), {base + i, base + i + 1});
++      for (uint32_t i = 0; i + 1 < n; i += 2, w += 2) {
++        w[0] = base + i, w[1] = base + i + 1;
+       }
+       break;
+     case 0xB0:  // line strip
+-      for (uint32_t i = 0; i + 1 < n; ++i) {
+-        out.insert(out.end(), {base + i, base + i + 1});
++      for (uint32_t i = 0; i + 1 < n; ++i, w += 2) {
++        w[0] = base + i, w[1] = base + i + 1;
+       }
+       break;
+     default:  // points
+       for (uint32_t i = 0; i < n; ++i) {
+-        out.push_back(base + i);
++        w[i] = base + i;
+       }
+       break;
+     }
+@@ -340,6 +397,12 @@ struct Renderer {
    }
  
    void draw(const wiinx::gx::Draw& d) {
@@ -2032,19 +2296,20 @@ index 7d88ab2..6763e49 100644
      if (!passOpen) {
        // A frame's first draw opens it: the screen as the EFB, cleared as the
        // copy clear registers say (begin_frame). VI presents it at the copy.
-@@ -388,7 +432,10 @@ struct Renderer {
+@@ -388,7 +451,11 @@ struct Renderer {
      if (batch.vertices.size() < need) {
        batch.vertices.resize(need > batch.vertices.size() * 2 ? need : batch.vertices.size() * 2);
      }
 -    if (wiinx::gx::ConvertVertices(d.format, d.records, d.bytes, d.count, batch.vertices.data() + at) != d.count) {
 +    const size_t converted =
-+        d.plan ? wiinx::gx::ConvertVertices(*d.plan, d.records, d.bytes, d.count, batch.vertices.data() + at)
-+               : wiinx::gx::ConvertVertices(d.format, d.records, d.bytes, d.count, batch.vertices.data() + at);
++        d.fused ? wiinx::gx::ConvertVerticesFused(*d.plan, *d.fused, d.count, batch.vertices.data() + at)
++        : d.plan ? wiinx::gx::ConvertVertices(*d.plan, d.records, d.bytes, d.count, batch.vertices.data() + at)
++                 : wiinx::gx::ConvertVertices(d.format, d.records, d.bytes, d.count, batch.vertices.data() + at);
 +    if (converted != d.count) {
        ++counts.refused;
        return;
      }
-@@ -419,8 +466,27 @@ Renderer& renderer() {
+@@ -419,8 +486,27 @@ Renderer& renderer() {
  
  } // namespace
  
@@ -2073,7 +2338,7 @@ index 7d88ab2..6763e49 100644
    return up;
  }
  
-@@ -660,11 +726,13 @@ void draw_overlay(Renderer& r) {
+@@ -660,11 +746,13 @@ void draw_overlay(Renderer& r) {
  
  // The game's own pictures over the finished frame (WiinxPortMenuOverlays): each
  // a texture written again only when its pixels change, put on the screen by the
@@ -2089,7 +2354,7 @@ index 7d88ab2..6763e49 100644
      uint32_t version = 0;
      bool written = false;
    };
-@@ -683,6 +751,7 @@ void draw_port_overlays(Renderer& r) {
+@@ -683,6 +771,7 @@ void draw_port_overlays(Renderer& r) {
      }
      if (!slot.texture.block || slot.texture.width != image.width || slot.texture.height != image.height) {
        if (slot.texture.block) {
@@ -2097,7 +2362,7 @@ index 7d88ab2..6763e49 100644
          dk::destroy(slot.texture);
        }
        slot.texture = dk::create_texture(DkImageFormat_RGBA8_Unorm, image.width, image.height);
-@@ -690,6 +759,7 @@ void draw_port_overlays(Renderer& r) {
+@@ -690,6 +779,7 @@ void draw_port_overlays(Renderer& r) {
        if (!slot.texture.block) {
          continue;
        }
@@ -2105,7 +2370,7 @@ index 7d88ab2..6763e49 100644
      }
      if (!slot.written || slot.version != image.version) {
        dk::write_texture(slot.texture, 0, 0, 0, 0, image.width, image.height, image.pixels,
-@@ -697,6 +767,46 @@ void draw_port_overlays(Renderer& r) {
+@@ -697,6 +787,46 @@ void draw_port_overlays(Renderer& r) {
        slot.version = image.version;
        slot.written = true;
      }
@@ -2152,7 +2417,7 @@ index 7d88ab2..6763e49 100644
      const uint32_t scale = std::max<uint32_t>(image.scale, 1);
      const int32_t x = std::max<int32_t>(image.x, 0), y = std::max<int32_t>(image.y, 0);
      const uint32_t width = std::min<uint32_t>(image.width * scale, r.screen->width - std::min<uint32_t>(x, r.screen->width));
-@@ -720,52 +830,58 @@ void draw_port_overlays(Renderer& r) {
+@@ -720,52 +850,58 @@ void draw_port_overlays(Renderer& r) {
  void copy_display_now(uint32_t address, bool clear) {
    Renderer& r = renderer();
    flush_now();
@@ -2202,6 +2467,10 @@ index 7d88ab2..6763e49 100644
 -      xfb->address = address;
 +    if (!r.passOpen || !r.framePass) {
 +      return;
++    }
++    r.send_batch();
++    if (r.snapFrame) {
++      snapshot(r, 99999);  // (the frame as finished)
      }
 -    xfb->used = ++r.copies;
 -    xfb->width = r.width;
@@ -2209,10 +2478,6 @@ index 7d88ab2..6763e49 100644
 -    if (x1 > x0 && y1 > y0 && xfb->image.block) {
 -      dk::copy_texture(r.efb, 0, DkImageRect{x0, y0, 0, x1 - x0, y1 - y0, 1}, xfb->image, 0,
 -                       DkImageRect{0, 0, 0, r.width, r.height, 1}, /*filter=*/true);
-+    r.send_batch();
-+    if (r.snapFrame) {
-+      snapshot(r, 99999);  // (the frame as finished)
-+    }
 +    dk::end_pass();
 +    // What the display copy takes (GXSetDispCopySrc) stretched over the whole
 +    // screen, as VI stretches the XFB: Mario Kart Wii draws 608x456 of the EFB,
@@ -2255,7 +2520,7 @@ index 7d88ab2..6763e49 100644
      }
    }
    r.clearNext = clear;
-@@ -839,6 +955,15 @@ void copy_display_now(uint32_t address, bool clear) {
+@@ -839,6 +975,15 @@ void copy_display_now(uint32_t address, bool clear) {
              static_cast<unsigned long long>(g_timing.presents),
              static_cast<unsigned long long>(ticks_us(g_timing.acquire) / 1000),
              static_cast<unsigned long long>(ticks_us(g_timing.frameDone) / 1000));
@@ -2271,7 +2536,7 @@ index 7d88ab2..6763e49 100644
      // (the GPU draws are sent from inside the command processor's run: its own
      // share is the difference)
      dk::log("gx-native: time: last 60 frames in %llu ms; render thread busy %llu ms (commands %llu, GPU draws "
-@@ -869,6 +994,7 @@ void copy_display_now(uint32_t address, bool clear) {
+@@ -869,6 +1014,7 @@ void copy_display_now(uint32_t address, bool clear) {
        stats.presents = static_cast<uint32_t>(g_timing.presents);
        stats.acquireWaitUs = static_cast<uint32_t>(ticks_us(g_timing.acquire));
        stats.gpuWaitUs = static_cast<uint32_t>(ticks_us(g_timing.frameDone));
@@ -2279,7 +2544,7 @@ index 7d88ab2..6763e49 100644
        WiinxPortMenuRenderStats(&stats);
      }
      last = now;
-@@ -877,6 +1003,8 @@ void copy_display_now(uint32_t address, bool clear) {
+@@ -877,6 +1023,8 @@ void copy_display_now(uint32_t address, bool clear) {
      g_timing.cp = g_timing.gpu = g_timing.busy = 0;
      g_timing.acquire = g_timing.frameDone = g_timing.presents = 0;
      g_timing.lists = g_timing.listBytes = 0;
@@ -2288,7 +2553,7 @@ index 7d88ab2..6763e49 100644
      std::fill(r.splits.begin(), r.splits.end(), 0u);
      total = {};
    }
-@@ -895,6 +1023,12 @@ void present_now(uint32_t address) {
+@@ -895,6 +1043,12 @@ void present_now(uint32_t address) {
    if (!initialize()) {
      return;
    }
@@ -2301,7 +2566,7 @@ index 7d88ab2..6763e49 100644
    const bool reopenEfb = r.passOpen;  // (the next frame's draws already begun)
    if (reopenEfb) {
      flush_now();
-@@ -915,15 +1049,19 @@ void present_now(uint32_t address) {
+@@ -915,15 +1069,19 @@ void present_now(uint32_t address) {
      std::fclose(r.trace);
      r.trace = nullptr;
    }
@@ -2325,7 +2590,7 @@ index 7d88ab2..6763e49 100644
      // The game's own screenshot (WiinxPortMenuScreenshotRequested): the XFB
      // read back as drawn, before the frame counter and menu go over it. The
      // queue is waited for here, once - a hitch of a frame or two.
-@@ -953,9 +1091,13 @@ void present_now(uint32_t address) {
+@@ -953,9 +1111,13 @@ void present_now(uint32_t address) {
    }
    draw_overlay(r);
    draw_port_overlays(r);
@@ -2340,7 +2605,7 @@ index 7d88ab2..6763e49 100644
      dk::gx_frame_done();
    }
    r.screen = nullptr;
-@@ -1027,6 +1169,9 @@ void copy_tex_now(uint32_t address, uint16_t left, uint16_t top, uint16_t srcWid
+@@ -1027,6 +1189,9 @@ void copy_tex_now(uint32_t address, uint16_t left, uint16_t top, uint16_t srcWid
                    uint16_t width, uint16_t height, bool clear, uint32_t format, const uint8_t* vfilter) {
    Renderer& r = renderer();
    flush_now();
@@ -2350,7 +2615,7 @@ index 7d88ab2..6763e49 100644
    if (!r.passOpen) {
      begin_frame();  // a copy of an EFB nothing was drawn into yet: its clear
    }
-@@ -1138,6 +1283,8 @@ void copy_tex_now(uint32_t address, uint16_t left, uint16_t top, uint16_t srcWid
+@@ -1138,6 +1303,8 @@ void copy_tex_now(uint32_t address, uint16_t left, uint16_t top, uint16_t srcWid
  // what was being read. The frame's end lets one frame be in flight at most.
  constexpr bool kThreaded = true;
  constexpr bool kDrawDoneWaits = true;
@@ -2359,7 +2624,7 @@ index 7d88ab2..6763e49 100644
  
  namespace {
  struct Packet {
-@@ -1150,10 +1297,44 @@ struct Packet {
+@@ -1150,10 +1317,44 @@ struct Packet {
    uint8_t vfilter[7] = {};
  };
  
@@ -2405,7 +2670,7 @@ index 7d88ab2..6763e49 100644
    std::vector<std::vector<uint8_t>> spare;  // byte buffers handed back, for reuse
    bool busy = false;
    uint64_t framesQueued = 0, framesDone = 0;
-@@ -1164,6 +1345,10 @@ struct RenderThread {
+@@ -1164,6 +1365,10 @@ struct RenderThread {
    uint32_t gameWaiting = 0;
    std::vector<uint8_t> pending;  // (game thread only) bytes not queued yet
    std::once_flag started;
@@ -2416,7 +2681,7 @@ index 7d88ab2..6763e49 100644
  } g_thread;
  
  void run(Packet& p) {
-@@ -1187,20 +1372,47 @@ void loop() {
+@@ -1187,20 +1392,47 @@ void loop() {
    std::unique_lock<std::mutex> held(g_thread.lock);
    for (;;) {
      g_thread.renderWaiting = true;
@@ -2466,7 +2731,7 @@ index 7d88ab2..6763e49 100644
      }
      // (a frame queues hundreds of packets - one before every display list
      // called - so the pool is deep enough that the game thread rarely
-@@ -1217,13 +1429,20 @@ void loop() {
+@@ -1217,13 +1449,20 @@ void loop() {
    }
  }
  
@@ -2489,7 +2754,7 @@ index 7d88ab2..6763e49 100644
      wake = g_thread.renderWaiting;
    }
    // (a render thread not asleep looks at the queue again before it sleeps:
-@@ -1234,7 +1453,23 @@ void push(Packet&& p) {
+@@ -1234,7 +1473,23 @@ void push(Packet&& p) {
  }
  
  // what the game thread wrote since the last packet, as a packet
@@ -2513,7 +2778,7 @@ index 7d88ab2..6763e49 100644
    if (g_thread.pending.empty()) {
      return;
    }
-@@ -1269,6 +1504,20 @@ extern "C" bool WiinxGxRenderIdle() {
+@@ -1269,6 +1524,20 @@ extern "C" bool WiinxGxRenderIdle() {
    return g_thread.queue.empty() && !g_thread.busy;
  }
  
@@ -2534,7 +2799,7 @@ index 7d88ab2..6763e49 100644
  namespace {
  void wait_idle() {
    std::unique_lock<std::mutex> held(g_thread.lock);
-@@ -1285,8 +1534,24 @@ void write(const uint8_t* data, size_t size) {
+@@ -1285,8 +1554,24 @@ void write(const uint8_t* data, size_t size) {
    }
    g_timing.fifoBytes.store(g_timing.fifoBytes.load(std::memory_order_relaxed) + size, std::memory_order_relaxed);
    g_timing.fifoWrites.store(g_timing.fifoWrites.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
@@ -2561,7 +2826,7 @@ index 7d88ab2..6763e49 100644
      push_bytes();
    }
  }
-@@ -1387,12 +1652,18 @@ void end_frame(uint32_t xfb) {
+@@ -1387,12 +1672,18 @@ void end_frame(uint32_t xfb) {
    p.kind = Packet::Kind::EndFrame;
    p.a = xfb;
    push(std::move(p));
@@ -2940,6 +3205,54 @@ index ddff56d..bf7eb50 100644
      } catch (...) {
          OS_HLE_EndDeferredGuestCallbacks();
          throw;
+diff --git a/tests/gx_command_check.cpp b/tests/gx_command_check.cpp
+index f853454..18f21bf 100644
+--- a/tests/gx_command_check.cpp
++++ b/tests/gx_command_check.cpp
+@@ -127,6 +127,43 @@ int main() {
+         Check("vertex 1's coordinate came from its own index", Near(converted[0][kVertexFloats + 14], 0.75f));
+     }
+ 
++    std::printf("indexed, converted straight from the arrays: the same floats as the expanded records\n");
++    {
++        std::vector<std::vector<float>> fusedOut;
++        bool sawFused = false;
++        CommandProcessor fusedCp(state, Memory, [&](const Draw& d) {
++            std::vector<float> out(static_cast<std::size_t>(d.count) * kVertexFloats);
++            if (d.fused) {
++                sawFused = true;
++                ConvertVerticesFused(*d.plan, *d.fused, d.count, out.data());
++            } else {
++                ConvertVertices(d.format, d.records, d.bytes, d.count, out.data());
++            }
++            fusedOut.push_back(out);
++        });
++        fusedCp.SetFusedConversion(true);
++        draws.clear(), converted.clear();
++        List l;
++        l.CP(0x50, 2u << 9);
++        l.CP(0x60, 3u);
++        l.CP(0x71, 1u | 3u << 1 | 6u << 4 | 1u << 21 | 4u << 22);
++        l.CP(0xA0, 0x80001100), l.CP(0xB0, 8);
++        l.CP(0xA4, 0x80001200), l.CP(0xB4, 8);
++        l.U8(0x80 | 1);
++        l.U16(2);
++        l.U8(3), l.U16(0);
++        l.U8(1), l.U16(299 % 64);
++        const std::size_t ranFused = fusedCp.Run(l.bytes.data(), l.bytes.size());
++        const std::size_t ranPlain = cp.Run(l.bytes.data(), l.bytes.size());
++        Check("both ran the list", ranFused == l.bytes.size() && ranPlain == l.bytes.size());
++        Check("the fused processor handed over unexpanded records", sawFused && fusedOut.size() == 1);
++        bool same = fusedOut.size() == 1 && converted.size() == 1 && fusedOut[0].size() == converted[0].size();
++        for (std::size_t i = 0; same && i < fusedOut[0].size(); ++i) {
++            same = fusedOut[0][i] == converted[0][i];
++        }
++        Check("every float equal to the expanded conversion", same);
++    }
++
+     std::printf("XF loads, direct and from an array; a called list\n");
+     {
+         List called;
 diff --git a/translator/src/Translator.Core/Translation/FunctionTranslator.cs b/translator/src/Translator.Core/Translation/FunctionTranslator.cs
 index 2f8909f..e2f7c10 100644
 --- a/translator/src/Translator.Core/Translation/FunctionTranslator.cs

@@ -1035,6 +1035,33 @@ frame, 32 MB; 1.632 dari 1.822 ms per 60 frame; commands 1.106 ms, GPU draws
   `draw_converted`; cache hasil konversi display list model antar frame;
   memecah thread render (decode dan kirim GPU).
 
+## Uji ke-26 (build ke-32): layar sebelum tempur dibatasi GPU, pertarungan dibatasi render
+
+Log `testing_logs/run26/`. Layar potret sebelum tempur: 76 draw GX (9 draw GPU)
+di 1280x720, GPU 20 ms per frame (fill-rate di 307 MHz), 48 fps, video lebih
+lambat dari audio. Resolusi dinamis tidak turun karena `dynamic_res = 1`
+(Mati) di `port_settings.ini` pemain. Pertarungan ramai: thread render 97%
+sibuk, 27-45 fps; `cpu_clock = 0` (Sistem) tersimpan setelah pemain mencoba
+opsi (clock CPU dipasang 1785 MHz bawaan, lalu diganti Sistem lewat menu).
+
+## Build ke-33 (belum diuji)
+
+- **Konversi vertex gabungan** (patch 0005, `command.cpp`, `vertex_stream.cpp`):
+  atribut berindeks dikonversi langsung dari array ke float
+  (`ConvertVerticesFused`), tanpa menyalin dulu ke buffer `mExpanded` lalu
+  membacanya lagi. Opsi `SetFusedConversion` (hidup di renderer, mati di tes
+  lain). Tes `gx_command_check` baru membuktikan float-nya identik dengan jalur
+  lama; semua 6 tes GX lulus.
+- `add_indices`: indeks segitiga ditulis lewat pointer, bukan `vector::insert`
+  per segitiga (memmove 2% render).
+- Menu utama: teks "Port by Javscode v0.1.0" bold, 1,5x, putih di pita gelap.
+- `port_settings.stable.ini`: profil stabil (batas 30 FPS tampilan dengan logika
+  game 60, CPU 1785, GPU 460, resolusi dinamis nyala, profiler mati).
+- Belum dikerjakan (PLAN 5b.13): memecah thread render (butuh salinan `State`
+  ±25 KB per batch dan semua operasi GPU diteruskan berurutan; keuntungan
+  perkiraan ≤1,4x), cache hasil konversi display list (array kulit karakter
+  ditulis ulang tiap frame; hanya geometri statis yang bisa di-cache).
+
 ## Risiko yang sudah terlihat
 
 | Risiko | Catatan |
