@@ -1159,3 +1159,12 @@ game tidak lagi menyentuh clock. Salinan State untuk draw pipe tidak lagi membaw
 34 KB). FPS cap 30 = frameskip mode 2 (tiap frame kedua tidak digambar, logika game tetap 60): menghemat R1/R2/GPU,
 tetapi tidak thread game, jadi slow motion yang bersumber dari thread game tidak hilang karenanya.
 Berikutnya: profil thread game di pertarungan (menu > profiler, `pcprof.py --odd`), lalu kurangi biaya translated code.
+
+## NSP forwarder (belum selesai)
+
+Permintaan: NSP dari NRO `switch/basara2-nx`, ikon dari `cover-art.jpg`, address space 39-bit, core 0-3. Pendekatan:
+forwarder nx-hbloader (DEFAULT_NRO = `sdmc:/switch/basara2-nx/basara2-nx.nro`, jadi updater game tetap bekerja) dengan
+`hbl.json` title id `0x0100BA5A0A2B2000`, `address_space_type` 3, `highest_cpu_id` 3. ExeFS (`main` + `main.npdm`)
+sudah dibangun di WSL (`/tmp/nxh`, `make RELEASE=1`). Sisanya: NCA program + control (ikon 256x256 dari cover-art.jpg,
+`nacptool`) + meta dengan hacPack (arsip `46620/hacpack`, sumber asli The-4n sudah dihapus) memakai prod.keys milik
+pengguna (Ryujinx), lalu NSP. Catatan: aplikasi tidak bisa memakai core 3 dengan pasti; kode game hanya mem-pin core 0-2.
