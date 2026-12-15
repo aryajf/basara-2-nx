@@ -125,7 +125,18 @@ stik, D-pad (A untuk memilih) atau sentuh layar.
   ```
 
   NRO berisi kode game hasil terjemahan, jadi jangan diunggah ke rilis
-  publik; simpan di repo privat sendiri dan isi `token`.
+  publik: simpan di repo **privat** sendiri dan isi `token`. Contoh pakai
+  repo privat `aryajf/basara2-nx-builds` (rilis `build-N` dengan aset
+  `basara2-nx.nro`):
+
+  ```ini
+  repo = aryajf/basara2-nx-builds
+  asset = basara2-nx.nro
+  token = github_pat_...   # fine-grained, hanya repo itu, izin Contents: read
+  ```
+
+  Setelah build baru, unggah NRO-nya sebagai rilis baru di repo privat itu
+  (tag yang berbeda dari yang terpasang, supaya menu update mengenalinya).
 - Latar: `tools\make-menu-art.ps1` mengubah `main-menu.jpg` (root repo) menjadi
   `switch/basara2-nx/main-menu.rgba`; musik: `main-menu.mp3` (root repo).
   Keduanya disalin `build-basara.sh --stage` ke folder game dan tidak
