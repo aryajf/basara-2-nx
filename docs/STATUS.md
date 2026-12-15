@@ -1100,6 +1100,21 @@ Jadi di sini batasnya GPU di 1280x720 (307 MHz), bukan CPU. Pengaturan pemain:
   dan memvalidasinya (hash byte array) sama mahalnya dengan mengonversi;
   hanya geometri statis yang bisa di-cache, dan itu kecil.
 
+## Uji ke-28 (build ke-35): layar hitam saat dibuka
+
+Log `testing_logs/run28/`: berhenti setelah `[menu] settings read`; tidak ada
+`[menu] ready`/`start menu`; watchdog: guest=0 terus, presents=0. Penyebab:
+panggilan IPC ke pengelola clock (`sysclk`/`hocclk`, build 34) di `start()`
+dari thread game tidak pernah kembali. Aturan: jangan menaruh panggilan ke
+layanan sistem pihak ketiga di jalur boot tanpa batas waktu.
+
+## Build ke-36 (belum diuji)
+
+- Panggilan ke pengelola clock dijalankan di thread sendiri dan ditunggu 2
+  detik; tidak menjawab atau tidak ada = tidak dipakai selama run (jalur
+  `clkrst` langsung seperti build 33). Isi lain sama dengan build 35 (dua
+  thread render).
+
 ## Risiko yang sudah terlihat
 
 | Risiko | Catatan |
