@@ -957,6 +957,32 @@ konversi YUV dan decoder MPEG native.
   PSVECSubtract/Dot/Cross/Add di dalamnya) native, konstanta dan urutan operasi
   float sama, termasuk word stack yang ikut tersimpan ke out+12.
 
+## Uji ke-23 (build ke-28): menu utama jalan, resolusi dinamis berosilasi
+
+Log `testing_logs/run23/`.
+
+- Menu utama tampil (musik 48 kHz, Pengaturan dibuka dan ditutup, Mulai game
+  lanjut ke splash). Latar: kolom kiri (seperlima kiri gambar diregangkan)
+  ikut membawa logo, jadi logo tampak dobel.
+- Update gagal: `releases/latest` GitHub tidak memuat prerelease (v0.28-alpha),
+  jawabannya 404 ("HTTP response code said error").
+- Resolusi dinamis: turun ke 75% (GPU 15-22 ms per frame di 100%, 0,3 ms di
+  75%), naik lagi tiga detik kemudian, berulang; tiap ganti ukuran tersendat
+  (frame terlambat sampai 251 ms; panel "FPS 25 (game 60)").
+- Pertarungan: uji tabrakan native tidak lagi muncul di atas; thread game
+  10% idle.
+
+## Build ke-29 (belum diuji; NRO `db53092cf7a1…`, patch 0005 23 berkas)
+
+- Penerjemah (patch 0005, `FunctionTranslator.cs`): anggaran inlining fungsi
+  daun dinaikkan (callee sampai 80 instruksi guest, dari 56; pertumbuhan
+  pemanggil 120%, dari 50%). Translate dan semua shard dibangun ulang.
+- Resolusi dinamis: naik lagi hanya setelah tertahan 20 s; naik yang langsung
+  turun lagi dalam 10 s melipatgandakan tahanan (sampai 5 menit); semenit di
+  100% mengembalikannya ke 20 s.
+- Menu utama: kolom kiri latar dari kertas polos kiri atas (tanpa logo);
+  update memakai `releases?per_page=1` (prerelease ikut).
+
 ## Risiko yang sudah terlihat
 
 | Risiko | Catatan |

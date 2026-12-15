@@ -1644,24 +1644,42 @@ extern "C" bool WiinxPortMenuFpsCounter() { return g_fpsMode.load(std::memory_or
 constexpr int kDynamicSteps[] = {100, 75, 55};
 std::atomic<int> g_dynamicStep{0};
 int g_dynamicCalm = 0;
+// Testing run 23: raised again three seconds after each drop, the portrait
+// screen went 75% -> 100% -> 75% every few seconds (the GPU at 0.3 ms at 75%,
+// 19 ms at 100%), and each change of size was a hitch. Now a step up waits
+// for a hold (20 s at first); a step up that falls back within 10 s doubles
+// it (up to 5 min), and a minute at full size forgets it.
+uint64_t g_dynamicHoldMs = 20000;
+uint64_t g_dynamicChangedAt = 0;
+uint64_t g_dynamicRaisedAt = 0;
 
 void UpdateDynamicResolution(uint32_t gpuWaitUsPerPresent) {
+    const uint64_t now = now_ms();
     int step = g_dynamicStep.load(std::memory_order_relaxed);
     const int last = static_cast<int>(sizeof(kDynamicSteps) / sizeof(kDynamicSteps[0])) - 1;
+    if (step == 0 && g_dynamicChangedAt != 0 && now - g_dynamicChangedAt > 60000) {
+        g_dynamicHoldMs = 20000;
+    }
     if (gpuWaitUsPerPresent > 12000 && step < last) {
+        if (g_dynamicRaisedAt != 0 && now - g_dynamicRaisedAt < 10000) {
+            g_dynamicHoldMs = std::min<uint64_t>(g_dynamicHoldMs * 2, 300000);
+        }
         ++step;
         g_dynamicCalm = 0;
     } else if (gpuWaitUsPerPresent < 5000 && step > 0) {
-        if (++g_dynamicCalm >= 3) {
+        if (++g_dynamicCalm >= 3 && now - g_dynamicChangedAt >= g_dynamicHoldMs) {
             --step;
             g_dynamicCalm = 0;
+            g_dynamicRaisedAt = now;
         }
     } else {
         g_dynamicCalm = 0;
     }
     if (step != g_dynamicStep.load(std::memory_order_relaxed)) {
         g_dynamicStep.store(step, std::memory_order_relaxed);
-        log_line("dynamic resolution %d%% (GPU %u us a frame)", kDynamicSteps[step], gpuWaitUsPerPresent);
+        g_dynamicChangedAt = now;
+        log_line("dynamic resolution %d%% (GPU %u us a frame; next step up after %llu s)", kDynamicSteps[step],
+                 gpuWaitUsPerPresent, static_cast<unsigned long long>(g_dynamicHoldMs / 1000));
     }
 }
 

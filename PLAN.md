@@ -202,7 +202,8 @@ kode game terjemahan 61%, helper float/paired-single 12%, jalur lambat memori
   dengan register basis yang sama dalam satu blok ke satu resolusi halaman
   (seperti `ResolveRangeHost` yang sudah dipakai untuk sebagian store).
   Ukur dulu dengan `tools/analysis/insnprof.py`.
-- [ ] 5b.9 Inlining fungsi daun: anggaran pertumbuhan pemanggil 50% membuat
+- [ ] 5b.9 Inlining fungsi daun (build 29: callee 80 instruksi, pertumbuhan 120%;
+  ukur di uji 24): anggaran pertumbuhan pemanggil 50% membuat
   PSVECSubtract/Dot/Cross (±1,7%) tidak ter-inline ke uji tabrakan 0x8002A0A8.
   Coba anggaran lebih besar dan ukur ukuran kode (NRO 153 MB, cache instruksi).
 - [ ] 5b.10 Spill stack (16% sampel): register guest yang hidup melebihi

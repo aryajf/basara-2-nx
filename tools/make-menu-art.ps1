@@ -54,10 +54,12 @@ try {
             $attributes = New-Object System.Drawing.Imaging.ImageAttributes
             $attributes.SetWrapMode([System.Drawing.Drawing2D.WrapMode]::TileFlipXY)
             if ($fitX -gt 0) {
-                # kolom kiri: seperlima kiri gambar (kertas polos), diregangkan
+                # kolom kiri: kertas polos dari kiri atas gambar (seperlima lebar,
+                # 60% tinggi: di atas logo yang biasanya di kiri bawah), diregangkan
+                # - seperlima kiri penuh ikut membawa logo itu ke kolom (uji 23)
                 $strip = [int]($image.Width / 5)
                 $graphics.DrawImage($image, (New-Object System.Drawing.Rectangle 0, 0, $fitX, $Height),
-                    0, 0, $strip, $image.Height, [System.Drawing.GraphicsUnit]::Pixel, $attributes)
+                    0, 0, $strip, [int]($image.Height * 0.6), [System.Drawing.GraphicsUnit]::Pixel, $attributes)
             }
             $graphics.DrawImage($image, (New-Object System.Drawing.Rectangle $fitX, 0, $fitW, $Height),
                 0, 0, $image.Width, $image.Height, [System.Drawing.GraphicsUnit]::Pixel, $attributes)

@@ -2739,3 +2739,23 @@ index ddff56d..bf7eb50 100644
      } catch (...) {
          OS_HLE_EndDeferredGuestCallbacks();
          throw;
+diff --git a/translator/src/Translator.Core/Translation/FunctionTranslator.cs b/translator/src/Translator.Core/Translation/FunctionTranslator.cs
+index 2f8909f..e2f7c10 100644
+--- a/translator/src/Translator.Core/Translation/FunctionTranslator.cs
++++ b/translator/src/Translator.Core/Translation/FunctionTranslator.cs
+@@ -73,8 +73,13 @@ public sealed record TranslationOptions(
+     /// never inlined, because the splice would bypass the replacement.
+     /// </summary>
+     IReadOnlySet<uint>? LeafInliningBlockedTargets = null,
+-    int LeafInliningMaxCalleeInstructions = 56,
+-    int LeafInliningMaxCallerGrowthPercent = 50,
++    // (basara2-nx, PLAN 5b.9: raised from 56 and 50. At 50% a caller with many
++    // small helper calls - Capcom's collision tests calling PSVECSubtract,
++    // PSVECDotProduct and PSVECCrossProduct fifteen times - had its budget
++    // spent after two or three, the rest left as calls that write the live
++    // guest registers back to the context and read them again.)
++    int LeafInliningMaxCalleeInstructions = 80,
++    int LeafInliningMaxCallerGrowthPercent = 120,
+     /// <summary>
+     /// Admit a callee whose blocks are not a straight line, provided its CFG is
+     /// acyclic and every exit is a plain return. Emergency opt-out; the

@@ -314,7 +314,9 @@ void UpdateRun() {
     const Config config = ReadConfig();
     std::string json;
     curl_slist* headers = nullptr;
-    CURL* curl = Request("https://api.github.com/repos/" + config.repo + "/releases/latest", config, &headers, false);
+    // (the newest release, prereleases too: /releases/latest leaves those out
+    // and answers 404 when there is no other - testing run 23)
+    CURL* curl = Request("https://api.github.com/repos/" + config.repo + "/releases?per_page=1", config, &headers, false);
     CURLcode rc = CURLE_FAILED_INIT;
     if (curl) {
         curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, ToString);
