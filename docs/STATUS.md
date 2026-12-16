@@ -1219,3 +1219,8 @@ Build 44 (v0.1.1 diganti lagi): widescreen hack build 42-43 tidak pernah aktif -
 lebar viewport 224), ambangnya 300; sekarang 200. Widescreen hanya On (hack) / Off (4:3 ditarik); pilihan 4:3 dengan
 sisi hitam dibuang. Dynamic resolution disederhanakan: langkah 100/85/75 (55% dibuang), turun satu langkah tiap >8 ms
 tunggu GPU (jarak >=2 s), naik setelah 3 s tenang dan 10 s (digandakan sampai 80 s kalau jatuh lagi). Belum diuji.
+
+Build 46 (v0.1.1 diganti lagi): seluruh shard kode game dikompilasi `-O3` (sebelumnya `-O2`; `-fPIE` diuji dan
+menghasilkan kode identik), termasuk dynamic resolution build 45 (bereaksi pada 5 ms, langsung 75% di atas 10 ms, tahan
+20 s). NRO 158 MB (+3,6 MB). Belum diukur di konsol. Kembali ke O2: `WIINX_SHARD_FLAGS`. Kresek hanya muncul saat lag
+(menurut pemain): sumbernya thread game yang terlambat.

@@ -20,9 +20,18 @@ index 9bc3159..0568b5e 100644
  
  # ---------------------------------------------------------------------------
 diff --git a/cmake/game/CMakeLists.txt b/cmake/game/CMakeLists.txt
-index d191bf5..0f7c898 100644
+index d191bf5..98e984a 100644
 --- a/cmake/game/CMakeLists.txt
 +++ b/cmake/game/CMakeLists.txt
+@@ -204,7 +204,7 @@ if (TARGET mkw_base_shared)
+     # flags win, and a reconfigure rebuilds only these objects.
+     # WIINX_SHARD_FLAGS: "-O0 -g0" on a phone for quick iteration (the shards
+     # already built that way are kept), the default for a game to play
+-    set(WIINX_SHARD_FLAGS "-O2 -g0" CACHE STRING "Compile flags for a game's translated shards")
++    set(WIINX_SHARD_FLAGS "-O3 -g0" CACHE STRING "Compile flags for a game's translated shards")
+     separate_arguments(_wiinx_shard_flags UNIX_COMMAND "${WIINX_SHARD_FLAGS}")
+     target_compile_options(mkw_base_shared PRIVATE ${_wiinx_shard_flags})
+ endif ()
 @@ -258,6 +258,20 @@ if (TARGET WiiCompiled)
      # shader compiler overflows the default.
      target_link_libraries(WiiCompiled PRIVATE -Wl,--wrap=pthread_create)
