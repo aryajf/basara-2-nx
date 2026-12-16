@@ -35,7 +35,7 @@
 void SwitchBootLogExternal(const char* text) noexcept;
 
 #ifndef WIINX_GAME_VERSION
-#define WIINX_GAME_VERSION "0.1.0"  // (nro.ini's version, from cmake/game)
+#define WIINX_GAME_VERSION "0.1.1"  // (nro.ini's version, from cmake/game)
 #endif
 
 namespace basara2_startmenu {

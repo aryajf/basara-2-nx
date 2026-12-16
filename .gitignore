@@ -60,3 +60,6 @@ __pycache__/
 
 # Sertifikat CA untuk update di menu utama (diunduh build-basara.sh dari curl.se)
 switch/basara2-nx/cacert.pem
+
+# Dolphin texture packs for testing (game-derived pictures)
+textures/

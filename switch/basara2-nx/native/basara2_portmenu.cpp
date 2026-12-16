@@ -64,7 +64,6 @@
 void SwitchBootLogExternal(const char* text) noexcept;  // (app/main.cpp) boot.log
 extern "C" void RuntimeLeave(bool restart);              // (platform/os/os_reset.cpp)
 uint32_t CurrentTitleIdHi();                             // (libwii-nx src/nand/nand_internal.h)
-uint32_t CurrentTitleIdLo();
 const std::filesystem::path& GetNandBasePath();
 extern std::atomic<uint64_t> g_schedIdleUs;         // (platform/system/vi.cpp) game thread idle
 // (basara2_splash.cpp)
@@ -249,6 +248,7 @@ struct GraphicChoice {
     int defaultValue;
     TextId description[2];
     bool controller = false;  // on the CONTROLLER tab, not GRAPHIC
+    bool startOnly = false;   // in the start menu only (read as the game starts)
 };
 constexpr GraphicChoice kGraphicChoices[] = {
     {"anti_alias", T_AntiAlias, {T_Off, kLiteral}, {nullptr, "FXAA"}, 2, 0, {T_AntiAliasDesc0, T_AntiAliasDesc1}},
@@ -270,6 +270,11 @@ constexpr GraphicChoice kGraphicChoices[] = {
     {"upscale", T_Upscale, {T_Off, kLiteral, kLiteral, kLiteral, kLiteral},
      {nullptr, "Bilinear", "Bilinear + Sharpen", "FSR 1 Performance", "FSR 1 Quality"}, 5, 0,
      {T_UpscaleDesc0, T_UpscaleDesc1}},
+    // (read as the game starts: in the start menu only, so a game being
+    // played does not change under itself)
+    {"widescreen", T_Widescreen, {T_On, T_Off}, {}, 2, 0, {T_WidescreenDesc0, T_WidescreenDesc1}, false, true},
+    {"custom_textures", T_CustomTex, {T_Off, T_On}, {}, 2, 0, {T_CustomTexDesc0, T_CustomTexDesc1}, false, true},
+    {"prefetch_textures", T_Prefetch, {T_Off, T_On}, {}, 2, 0, {T_PrefetchDesc0, T_PrefetchDesc1}, false, true},
 };
 
 const char* choice_value(const GraphicChoice& choice, int value) {
@@ -290,7 +295,10 @@ enum GraphicIndex : int {
     kGfxCameraX,
     kGfxCameraY,
     kGfxDynamicRes,
-    kGfxUpscale
+    kGfxUpscale,
+    kGfxWidescreen,
+    kGfxCustomTextures,
+    kGfxPrefetch
 };
 
 // The GRAPHIC tab's presets: the two resolutions and every option above up to
@@ -337,7 +345,7 @@ std::atomic<int> g_resolution[2] = {{0}, {0}};
 std::atomic<uint64_t> g_profileUntil{0};  // ms: the profile runs until then
 std::atomic<bool> g_autoProfile{true};
 // (the defaults, as kGraphicChoices has them, until the settings are read)
-std::atomic<int> g_graphic[kGraphicCount] = {{0}, {0}, {0}, {0}, {0}, {0}, {1}, {1}, {0}, {1}, {1}, {0}, {0}};
+std::atomic<int> g_graphic[kGraphicCount] = {{0}, {0}, {0}, {0}, {0}, {0}, {1}, {1}, {0}, {1}, {1}, {0}, {0}, {0}, {0}, {0}};
 std::atomic<bool> g_traceRequested{false};  // a GX trace of the next frame
 std::atomic<uint64_t> g_controllersAt{0};  // ms: the controller screen from then on (0: not asked)
 std::atomic<uint64_t> g_shotAt{0};          // ms: a screenshot of the first frame after it (0: none)
@@ -472,10 +480,15 @@ bool save_settings(const Settings& settings) {
 
 // ---------- save data backup
 
+// (the game's id spelled out, "RBSJ": CurrentTitleIdLo reads it from the disc
+// header in memory, not there yet in the start menu - it answered the runtime's
+// fallback, another game's folder)
+constexpr uint32_t kSaveTitleLo = 0x5242534Au;
+
 std::filesystem::path save_data_dir() {
     char hi[16], lo[16];
     std::snprintf(hi, sizeof(hi), "%08x", static_cast<unsigned>(CurrentTitleIdHi()));
-    std::snprintf(lo, sizeof(lo), "%08x", static_cast<unsigned>(CurrentTitleIdLo()));
+    std::snprintf(lo, sizeof(lo), "%08x", static_cast<unsigned>(kSaveTitleLo));
     return GetNandBasePath() / "title" / hi / lo / "data";
 }
 
@@ -508,7 +521,8 @@ bool copy_tree(const std::filesystem::path& from, const std::filesystem::path& t
     std::error_code ec;
     *files = 0;
     const std::string target = to.generic_string();
-    if (target.find("/save_backup/slot") == std::string::npos && target.find("/data") == std::string::npos) {
+    if (target.find("/save_backup/") == std::string::npos && target.find("/data") == std::string::npos &&
+        target.find("/save_export") == std::string::npos) {
         *error = T(T_ErrUnknownTarget);
         return false;
     }
@@ -558,6 +572,8 @@ enum ItemId : int {
     kResetBinds,
     kLanguageItem,
     kSetupControllers,
+    kExportSave,
+    kImportSave,
     kGraphic0 = 50,  // + kGraphicChoices index
     kBind0 = 100,    // + target
 };
@@ -640,6 +656,7 @@ struct Menu {
     bool waitRelease = false;  // closed, but the buttons not let go yet
     bool comboHeld = false;
     uint64_t held = 0;
+    bool boot = false;  // the start menu, before the game
     int tab = kTabGame;
     int selected = 0;
     int capture = -1;  // the target waiting for a button, or -1
@@ -697,11 +714,13 @@ void apply_preset(Settings& s, int p) {
     }
 }
 
+bool boot_menu_open();
+
 int items_of(int tab, int* out) {
     int count = 0;
     switch (tab) {
     case kTabGame:
-        for (int id : {kFps, kScreenshot, kSaveSlot, kBackup, kRestore, kProfile, kAutoProfile, kGxTrace, kExit}) {
+        for (int id : {kFps, kScreenshot, kSaveSlot, kBackup, kRestore, kExportSave, kImportSave, kProfile, kAutoProfile, kGxTrace, kExit}) {
             out[count++] = id;
         }
         break;
@@ -710,7 +729,7 @@ int items_of(int tab, int* out) {
         out[count++] = kResHandheld;
         out[count++] = kResDocked;
         for (int g = 0; g < kGraphicCount; ++g) {
-            if (!kGraphicChoices[g].controller) {
+            if (!kGraphicChoices[g].controller && (!kGraphicChoices[g].startOnly || boot_menu_open())) {
                 out[count++] = kGraphic0 + g;
             }
         }
@@ -735,6 +754,8 @@ int items_of(int tab, int* out) {
     }
     return count;
 }
+
+bool boot_menu_open() { return g.boot; }
 
 bool selectable(int id) { return id != kModeNow && id != kEfbNow; }
 
@@ -790,6 +811,16 @@ void describe(int id, char* label, char* value, char (*description)[kLineText]) 
         Tf(label, kRowText, T_BackupLabel, slot);
         std::snprintf(value, kRowText, "A");
         both(T_BackupDesc0, T_BackupDesc1);
+        break;
+    case kExportSave:
+        text(label, T_ExportSave);
+        std::snprintf(value, kRowText, "A");
+        both(T_ExportDesc0, T_ExportDesc1);
+        break;
+    case kImportSave:
+        text(label, T_ImportSave);
+        std::snprintf(value, kRowText, "%s", g.confirm == kImportSave ? T(T_AgainYes) : "A");
+        both(T_ImportDesc0, T_ImportDesc1);
         break;
     case kRestore:
         Tf(label, kRowText, T_RestoreLabel, slot);
@@ -1048,6 +1079,56 @@ void do_restore() {
     log_line("restore: %d files from slot %d", files, slot + 1);
 }
 
+// The save as plain files (Dolphin's Wii/title/00010000/<id>/data): out to
+// save_export/, or in from save_import/ (the files, or a data folder of them),
+// the save replaced kept in save_backup/before_import.
+void do_export() {
+    std::error_code ec;
+    const std::filesystem::path from = save_data_dir();
+    if (!std::filesystem::exists(from, ec) || std::filesystem::is_empty(from, ec)) {
+        set_status(T(T_NoSaveYet), kWarn);
+        return;
+    }
+    int files = 0;
+    std::string error;
+    if (!copy_tree(from, std::filesystem::path(WIINX_GAME_PATH("save_export")), &files, &error)) {
+        set_status(Ts(T_BackupFailed, error.c_str()), kBad);
+        log_line("export failed: %s", error.c_str());
+        return;
+    }
+    set_status(Ts(T_Exported, files), kGood);
+    log_line("export: %d files to save_export", files);
+}
+
+void do_import() {
+    std::error_code ec;
+    std::filesystem::path from = WIINX_GAME_PATH("save_import");
+    if (std::filesystem::is_directory(from / "data", ec)) {
+        from /= "data";
+    }
+    if (!std::filesystem::exists(from, ec) || std::filesystem::is_empty(from, ec)) {
+        std::filesystem::create_directories(from, ec);  // (made, so it is there to copy into)
+        set_status(T(T_ImportNothing), kWarn);
+        return;
+    }
+    int files = 0;
+    std::string error;
+    const std::filesystem::path save = save_data_dir();
+    if (std::filesystem::exists(save, ec) && !std::filesystem::is_empty(save, ec) &&
+        !copy_tree(save, std::filesystem::path(WIINX_GAME_PATH("save_backup")) / "before_import", &files, &error)) {
+        set_status(Ts(T_BackupFailed, error.c_str()), kBad);
+        log_line("import: the save could not be kept aside: %s", error.c_str());
+        return;
+    }
+    if (!copy_tree(from, save, &files, &error)) {
+        set_status(Ts(T_RestoreFailed, error.c_str()), kBad);
+        log_line("import failed: %s", error.c_str());
+        return;
+    }
+    set_status(Ts(T_Imported, files), kGood);
+    log_line("import: %d files from %s", files, from.c_str());
+}
+
 void close_menu() {
     g.open = false;
     g.waitRelease = true;
@@ -1114,6 +1195,19 @@ void activate(uint64_t now) {
         break;
     case kBackup:
         do_backup();
+        break;
+    case kExportSave:
+        do_export();
+        break;
+    case kImportSave:
+        if (!confirmed) {
+            g.confirm = id;
+            g.confirmUntil = now + 4000;
+            set_status(T(T_ConfirmImport), kWarn);
+        } else {
+            g.confirm = -1;
+            do_import();
+        }
         break;
     case kRestore:
         if (!confirmed) {
@@ -1738,9 +1832,24 @@ uint64_t g_dynamicHoldMs = 20000;
 uint64_t g_dynamicChangedAt = 0;
 uint64_t g_dynamicRaisedAt = 0;
 
-void UpdateDynamicResolution(uint32_t gpuWaitUsPerPresent) {
+// A light screen (a loading screen: few draws) raises the size while the GPU
+// idles; the battle intro that followed then ran at full size on the GPU's
+// limit for a second (testing run 34, 24.7 ms a frame). The size the last
+// heavy scene ended at is taken back as soon as a heavy one is drawn again.
+constexpr uint32_t kHeavyDraws = 600;
+int g_heavyStep = 0;
+bool g_wasHeavy = true;
+
+void UpdateDynamicResolution(uint32_t gpuWaitUsPerPresent, uint32_t drawsPerFrame) {
     const uint64_t now = now_ms();
     int step = g_dynamicStep.load(std::memory_order_relaxed);
+    const bool heavy = drawsPerFrame >= kHeavyDraws;
+    if (heavy && !g_wasHeavy && g_heavyStep > step) {
+        step = g_heavyStep;
+    } else if (heavy && g_wasHeavy) {
+        g_heavyStep = step;
+    }
+    g_wasHeavy = heavy;
     if (g_graphic[kGfxDynamicRes].load(std::memory_order_relaxed) == 1) {  // (off in the GRAPHIC tab)
         gpuWaitUsPerPresent = 0;
         g_dynamicHoldMs = 0;
@@ -1832,7 +1941,7 @@ extern "C" void WiinxPortMenuRenderStats(const WiinxRenderStats* stats) {
         const uint32_t presents = std::max<uint32_t>(stats->presents, 1);
         g_stats.gpuWaitUsPerFrame = stats->gpuWaitUs / presents;
         if (stats->presents >= 20) {
-            UpdateDynamicResolution(stats->gpuWaitUs / presents);
+            UpdateDynamicResolution(stats->gpuWaitUs / presents, stats->draws / frames);
         }
         g_stats.screenWaitUsPerFrame = stats->acquireWaitUs / presents;
         g_stats.skipped = stats->skipped;
@@ -1930,7 +2039,9 @@ extern "C" uint32_t WiinxPortMenuGraphicsOptions() {
     const uint32_t fsr = upscale == 3 || upscale == 4 ? 1u : 0u;
     return (get(kGfxTexFilter) & 3u) | (get(kGfxAniso) & 7u) << 2 | (get(kGfxTexLod) & 7u) << 5 |
            (get(kGfxFastTextures) & 1u) << 8 | (get(kGfxAntiAlias) & 1u) << 9 | (sharpen & 3u) << 10 | fsr << 12 |
-           1u << 13;  // (bit 13: the draw pipe, always on since build 40)
+           1u << 13 |  // (bit 13: the draw pipe, always on since build 40)
+           (get(kGfxCustomTextures) & 1u) << 14 | (get(kGfxPrefetch) & 1u) << 15 |
+           (get(kGfxWidescreen) & 1u) << 16;  // (16: 4:3, pillarboxed at present)
 }
 
 extern "C" bool WiinxPortMenuScreenshotRequested() {
@@ -2085,7 +2196,7 @@ constexpr TextId kStartTexts[kStartItems] = {T_MainStart, T_MainSettings, T_Main
 constexpr int kItemX = 36, kItemW = 288, kItemH = 64, kItemGap = 20, kItemTop = 120;  // (above the logo)
 
 #ifndef WIINX_GAME_VERSION
-#define WIINX_GAME_VERSION "0.1.0"
+#define WIINX_GAME_VERSION "0.1.1"
 #endif
 constexpr int kPanelX = (kScreenW - static_cast<int>(kMenuWidth)) / 2 + 60, kPanelY = 60;  // the settings
 
@@ -2332,11 +2443,48 @@ void draw_start_menu(uint32_t* screen, const std::vector<uint32_t>& art, int sel
 }  // namespace
 }  // namespace basara2_menu
 
+namespace basara2_menu {
+namespace {
+
+// The console's aspect setting, as the game reads it from the NAND's SYSCONF
+// (IPL.AR, a byte item: 0 4:3, 1 16:9). Before the game starts, its value is
+// written there; 4:3 is also pillarboxed by the renderer (option bit 16).
+void apply_widescreen(bool wide) {
+    const std::filesystem::path path = GetNandBasePath() / "shared2" / "sys" / "SYSCONF";
+    FILE* file = std::fopen(path.c_str(), "r+b");
+    if (!file) {
+        log_line("widescreen: no SYSCONF yet (16:9 until the next start)");
+        return;
+    }
+    std::vector<uint8_t> data(0x4000);
+    data.resize(std::fread(data.data(), 1, data.size(), file));
+    static constexpr char kName[] = "IPL.AR";
+    for (size_t i = 1; i + 7 < data.size(); ++i) {
+        // (the item's header byte: type byte (3) and the name's length less one)
+        if (data[i - 1] == ((3u << 5) | 5u) && std::memcmp(&data[i], kName, 6) == 0) {
+            const uint8_t want = wide ? 1 : 0;
+            if (data[i + 6] != want) {
+                std::fseek(file, static_cast<long>(i + 6), SEEK_SET);
+                std::fwrite(&want, 1, 1, file);
+                log_line("widescreen: SYSCONF IPL.AR set to %u", want);
+            }
+            std::fclose(file);
+            return;
+        }
+    }
+    log_line("widescreen: IPL.AR not found in SYSCONF");
+    std::fclose(file);
+}
+
+}  // namespace
+}  // namespace basara2_menu
+
 // app/main.cpp (patch 0005), before the splash: 0 to start the game, 1 to
 // leave.
 extern "C" int WiinxBootMenu() {
     using namespace basara2_menu;
     start();
+    g.boot = true;
     log_line("start menu");
     const std::vector<uint32_t> art = start_menu_art();
     std::vector<uint32_t> screen(art.size());
@@ -2456,6 +2604,10 @@ extern "C" int WiinxBootMenu() {
         g.dirty = !save_settings(g.settings);
     }
     log_line("start menu: %s", result == 0 ? "start" : "exit");
+    g.boot = false;
+    if (result == 0) {
+        apply_widescreen(g.settings.graphic[kGfxWidescreen] == 0);
+    }
     Basara2SplashRestartClock();
     return result;
 }

@@ -1179,3 +1179,26 @@ NSP forwarder, percobaan 1: force close. Crash report Atmosphere: `0x3F59` (2345
 karena proses bukan Application (Process Flags 0xb7: bit IsApplication 0). Sebab: `application_type` di NPDM = 2
 (nilai `hbl.json` untuk hbloader yang jalan sebagai applet Album; 1 = Application, 2 = Applet). Percobaan 2: `application_type` 1,
 NSP dibuat ulang (`~/nx/nsp`, skrip `p_nsp2.sh`).
+
+## Run 34 (build 40) dan build 41 = v0.1.1
+
+Profil (auto_profile menyala, build 40): pertarungan - thread game sibuk (rata, tanpa satu fungsi dominan), R1 40% tidur
+(ConvertVerticesFused 15%, RunDraw 14%), pipe R2 55% tidur tetapi `texture_for_uncached` 16,6%: log mencatat sampai 5862
+tekstur di-hash penuh per 60 frame (93 MB/s) karena game meng-invalidate cache tekstur sebelum tiap model dan hash penuh
+(FNV) diulang tiap invalidate. Cutscene/intro pertarungan: GPU-bound 24,7 ms/frame di 1280x720 karena dynamic resolution
+baru saja naik ke 100% saat layar loading. Crash sistem 15 Des 16:13: modul `audio` (data abort) lalu `hoc:clk` dan `am`;
+tidak bisa dikaitkan ke game dari laporan (audio game memakai audren normal) - pantau kalau terulang.
+
+Build 41 (v0.1.1):
+- hash tekstur XXH64 (penuh satu kali per frame per tekstur; sampel 4 KB untuk tekstur besar);
+- tekstur custom Dolphin (PNG RGBA8, `sdmc:/switch/basara2-nx/textures/`, subfolder boleh): modul
+  `custom_textures_switch.cpp` (nama XXH64 seperti Dolphin, decode di thread prioritas rendah, cache 1 GB, unggahan
+  24 MB/frame), opsi On/Off dan Prefetch hanya di menu awal. Belum diuji di konsol; hash yang cocok dilihat di log
+  `[textures]`;
+- widescreen On/Off (menu awal): menulis SYSCONF `IPL.AR` sebelum game, Off = pillarbox 4:3 saat present;
+- export/import save (tab GAME): `save_export/`, `save_import/` (file folder data Dolphin), save lama disimpan ke
+  `save_backup/before_import`; path save memakai ID `5242534a` (di menu awal ID disc belum terbaca, sebelumnya jatuh ke
+  folder `524d4350`);
+- dynamic resolution: layar ringan (<600 draw) boleh menaikkan ukuran, begitu adegan berat muncul kembali ke ukuran
+  berat terakhir.
+Tidak dibuat: save state (alur game tersimpan di stack host kode terjemahan; snapshot memori saja tidak bisa dipulihkan).
