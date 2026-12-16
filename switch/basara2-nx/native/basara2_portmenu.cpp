@@ -1776,8 +1776,8 @@ extern "C" bool WiinxPortMenuInput(uint64_t held) {
 extern "C" bool WiinxPortMenuFpsCounter() { return g_fpsMode.load(std::memory_order_relaxed) == 1; }
 
 // Dynamic resolution. A step down as soon as a second's frames waited for the
-// GPU more than 8 ms each, one step at a time (two seconds apart at least); a
-// step up after three calm seconds, ten seconds after the last change at the
+// GPU more than 5 ms each, to the smallest at once above 10 ms; a step up
+// after three calm seconds, twenty seconds after the last change at the
 // earliest. A step up that falls back within ten seconds doubles that hold (to
 // 80 s at most): run 23 bounced 75-100% every few seconds. No step below 75%:
 // 55% was blurry, and a screen with little to draw stayed there for over a
@@ -1785,7 +1785,7 @@ extern "C" bool WiinxPortMenuFpsCounter() { return g_fpsMode.load(std::memory_or
 constexpr int kDynamicSteps[] = {100, 85, 75};
 std::atomic<int> g_dynamicStep{0};
 int g_dynamicCalm = 0;
-constexpr uint64_t kDynamicHoldMs = 10000, kDynamicHoldMostMs = 80000;
+constexpr uint64_t kDynamicHoldMs = 20000, kDynamicHoldMostMs = 80000;
 uint64_t g_dynamicHoldMs = kDynamicHoldMs;
 uint64_t g_dynamicChangedAt = 0;
 uint64_t g_dynamicRaisedAt = 0;
@@ -1799,15 +1799,17 @@ void UpdateDynamicResolution(uint32_t gpuWaitUsPerPresent) {
         step = 0;
         g_dynamicCalm = 0;
         g_dynamicHoldMs = kDynamicHoldMs;
-    } else if (gpuWaitUsPerPresent > 8000) {
+    } else if (gpuWaitUsPerPresent > 5000) {
+        // (testing run 38: two steps two seconds apart left a cutscene slow for
+        // four seconds - a heavy wait goes to the smallest size at once)
         g_dynamicCalm = 0;
-        if (step < last && now - g_dynamicChangedAt >= 2000) {
+        if (step < last) {
             if (g_dynamicRaisedAt != 0 && now - g_dynamicRaisedAt < 10000) {
                 g_dynamicHoldMs = std::min(g_dynamicHoldMs * 2, kDynamicHoldMostMs);
             }
-            ++step;
+            step = gpuWaitUsPerPresent > 10000 ? last : step + 1;
         }
-    } else if (gpuWaitUsPerPresent < 3000 && step > 0) {
+    } else if (gpuWaitUsPerPresent < 2000 && step > 0) {
         if (++g_dynamicCalm >= 3 && now - g_dynamicChangedAt >= g_dynamicHoldMs) {
             --step;
             g_dynamicCalm = 0;
