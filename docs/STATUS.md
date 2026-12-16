@@ -1202,3 +1202,11 @@ Build 41 (v0.1.1):
 - dynamic resolution: layar ringan (<600 draw) boleh menaikkan ukuran, begitu adegan berat muncul kembali ke ukuran
   berat terakhir.
 Tidak dibuat: save state (alur game tersimpan di stack host kode terjemahan; snapshot memori saja tidak bisa dipulihkan).
+
+## Run 35 (build 41) dan build 42 (v0.1.1 diganti)
+
+Updater menu awal berhasil mengunduh v0.1.1. Temuan: game menggambar 4:3 walau SYSCONF 16:9 (HUD lonjong), dan
+Backup/Restore/Export/Import gagal (`cannot copy banner.bin`: `fs::copy_file` tidak jalan di SD Switch).
+Build 42: widescreen hack (kolom x proyeksi perspektif x0,75 untuk viewport lebar; opsi Widescreen = On/Off 4:3/
+Stretched), salin file manual, updater menyimpan URL aset di `installed_release.txt` sehingga release yang dibangun
+ulang di tag yang sama tetap terdeteksi (mulai build 42).

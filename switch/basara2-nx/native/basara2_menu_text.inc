@@ -220,6 +220,7 @@ enum TextId : int {
     T_ImportNothing,
     T_ConfirmImport,
     T_Imported,
+    T_Stretched,
     T_Count
 };
 
@@ -502,8 +503,8 @@ constexpr TextRow kTextRows[] = {
     {T_RenderThreadsDesc0, {"2 threads: the GPU draws are sent on a second thread", "2 thread: draw GPU dikirim di thread kedua", "2スレッド: GPU描画を2本目のスレッドで送信", "2 потока: отрисовка GPU идёт во втором потоке"}},
     {T_RenderThreadsDesc1, {"while the first reads the game's commands (faster).", "selagi yang pertama membaca perintah game (lebih cepat).", "1本目はゲームのコマンドを読み取ります（高速）。", "пока первый читает команды игры (быстрее)."}},
     {T_Widescreen, {"Widescreen", "Widescreen", "ワイド画面", "Широкий экран"}},
-    {T_WidescreenDesc0, {"On: 16:9 full screen. Off: the game's 4:3 picture", "On: 16:9 layar penuh. Off: gambar 4:3 dari game", "オン: 16:9全画面。オフ: ゲームの4:3映像を", "Вкл: 16:9 на весь экран. Выкл: картинка 4:3"}},
-    {T_WidescreenDesc1, {"with black sides. Applied when the game starts.", "dengan sisi hitam. Berlaku saat game dimulai.", "左右に黒帯で表示します。起動時に反映されます。", "с чёрными полями. Действует при запуске игры."}},
+    {T_WidescreenDesc0, {"On: wider 3D view (widescreen hack). Off: 4:3", "On: pandangan 3D lebih lebar (hack). Off: 4:3", "オン: 3D視野を横に拡大。オフ: 4:3。", "Вкл: шире обзор 3D (хак). Выкл: 4:3."}},
+    {T_WidescreenDesc1, {"Stretched: 4:3 pulled to 16:9. Applied at start.", "Ditarik: 4:3 direntang ke 16:9. Berlaku saat mulai.", "引き伸ばし: 4:3を16:9に。起動時に反映。", "Растянуть: 4:3 до 16:9. При запуске."}},
     {T_CustomTex, {"Custom textures", "Tekstur custom", "カスタムテクスチャ", "Свои текстуры"}},
     {T_CustomTexDesc0, {"Dolphin texture packs (PNG) from the folder", "Paket tekstur Dolphin (PNG) dari folder", "ゲームフォルダのtexturesにある", "Наборы текстур Dolphin (PNG) из папки"}},
     {T_CustomTexDesc1, {"textures/ in the game folder. Uses more memory.", "textures/ di folder game. Butuh memori lebih.", "Dolphin形式のPNGを使います。", "textures/ в папке игры. Нужно больше памяти."}},
@@ -520,6 +521,7 @@ constexpr TextRow kTextRows[] = {
     {T_ImportNothing, {"save_import/ has no files", "save_import/ kosong", "save_importにファイルがありません", "В save_import/ нет файлов"}},
     {T_ConfirmImport, {"Press A again to replace the save", "Tekan A lagi untuk mengganti save", "もう一度Aでセーブを置き換えます", "Нажмите A ещё раз, чтобы заменить"}},
     {T_Imported, {"Imported %d files (old save: before_import)", "%d file diimport (save lama: before_import)", "%d個読み込みました（旧: before_import）", "Импортировано: %d (старое: before_import)"}},
+    {T_Stretched, {"Stretched", "Ditarik", "引き伸ばし", "Растянуть"}},
 };
 
 constexpr bool TextRowsInOrder() {

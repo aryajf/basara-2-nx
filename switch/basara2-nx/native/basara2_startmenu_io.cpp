@@ -342,11 +342,14 @@ void UpdateRun() {
         return;
     }
     const std::string tag = JsonValue(json, "tag_name", 0);
-    std::string installed;
+    std::string installed, installedAsset;  // (the tag, and the asset's url: a release rebuilt under its tag)
     if (FILE* file = std::fopen(WIINX_CONFIG_PATH("installed_release.txt"), "r")) {
-        char line[128] = {};
+        char line[256] = {};
         if (std::fgets(line, sizeof(line), file)) {
             installed = Trim(line);
+        }
+        if (std::fgets(line, sizeof(line), file)) {
+            installedAsset = Trim(line);
         }
         std::fclose(file);
     }
@@ -382,7 +385,7 @@ void UpdateRun() {
     // the running NRO's own version against the tag ("v0.1.0" or "0.1.0"),
     // or the release last installed here
     const std::string bare = !tag.empty() && (tag[0] == 'v' || tag[0] == 'V') ? tag.substr(1) : tag;
-    if ((!installed.empty() && installed == tag) || (installed.empty() && bare == WIINX_GAME_VERSION)) {
+    if ((!installed.empty() && installed == tag && (installedAsset.empty() || installedAsset == url)) || (installed.empty() && bare == WIINX_GAME_VERSION)) {
         SetState(2, tag);
         finish();
         return;
@@ -426,7 +429,7 @@ void UpdateRun() {
         return;
     }
     if (FILE* file = std::fopen(WIINX_CONFIG_PATH("installed_release.txt"), "w")) {
-        std::fprintf(file, "%s\n", tag.c_str());
+        std::fprintf(file, "%s\n%s\n", tag.c_str(), url.c_str());
         std::fclose(file);
     }
     Log("update: " + config.repo + " " + tag + " installed (" + std::to_string(written) + " bytes)");

@@ -272,7 +272,7 @@ constexpr GraphicChoice kGraphicChoices[] = {
      {T_UpscaleDesc0, T_UpscaleDesc1}},
     // (read as the game starts: in the start menu only, so a game being
     // played does not change under itself)
-    {"widescreen", T_Widescreen, {T_On, T_Off}, {}, 2, 0, {T_WidescreenDesc0, T_WidescreenDesc1}, false, true},
+    {"widescreen", T_Widescreen, {T_On, T_Off, T_Stretched}, {}, 3, 0, {T_WidescreenDesc0, T_WidescreenDesc1}, false, true},
     {"custom_textures", T_CustomTex, {T_Off, T_On}, {}, 2, 0, {T_CustomTexDesc0, T_CustomTexDesc1}, false, true},
     {"prefetch_textures", T_Prefetch, {T_Off, T_On}, {}, 2, 0, {T_PrefetchDesc0, T_PrefetchDesc1}, false, true},
 };
@@ -516,6 +516,27 @@ std::string clock_text() {
 
 // Every file under `from` copied to `to`, which is emptied first. Only ever
 // called with the two folders built above: the NAND's save folder and a slot.
+bool copy_file_bytes(const std::filesystem::path& from, const std::filesystem::path& to) {
+    FILE* in = std::fopen(from.c_str(), "rb");
+    if (!in) {
+        return false;
+    }
+    FILE* out = std::fopen(to.c_str(), "wb");
+    if (!out) {
+        std::fclose(in);
+        return false;
+    }
+    std::vector<char> block(64 * 1024);
+    bool ok = true;
+    size_t got = 0;
+    while (ok && (got = std::fread(block.data(), 1, block.size(), in)) != 0) {
+        ok = std::fwrite(block.data(), 1, got, out) == got;
+    }
+    ok = ok && !std::ferror(in);
+    std::fclose(in);
+    return std::fclose(out) == 0 && ok;
+}
+
 bool copy_tree(const std::filesystem::path& from, const std::filesystem::path& to, int* files, std::string* error) {
     namespace fs = std::filesystem;
     std::error_code ec;
@@ -537,8 +558,9 @@ bool copy_tree(const std::filesystem::path& from, const std::filesystem::path& t
         if (it->is_directory(ec)) {
             fs::create_directories(to / relative, ec);
         } else if (it->is_regular_file(ec)) {
-            fs::copy_file(it->path(), to / relative, fs::copy_options::overwrite_existing, ec);
-            if (ec) {
+            // (by hand: fs::copy_file fails on the Switch's SD - every backup did,
+            // testing run 35)
+            if (!copy_file_bytes(it->path(), to / relative)) {
                 *error = Ts(T_ErrCopy, relative.generic_string().c_str());
                 return false;
             }
@@ -2041,7 +2063,8 @@ extern "C" uint32_t WiinxPortMenuGraphicsOptions() {
            (get(kGfxFastTextures) & 1u) << 8 | (get(kGfxAntiAlias) & 1u) << 9 | (sharpen & 3u) << 10 | fsr << 12 |
            1u << 13 |  // (bit 13: the draw pipe, always on since build 40)
            (get(kGfxCustomTextures) & 1u) << 14 | (get(kGfxPrefetch) & 1u) << 15 |
-           (get(kGfxWidescreen) & 1u) << 16;  // (16: 4:3, pillarboxed at present)
+           (get(kGfxWidescreen) == 1 ? 1u : 0u) << 16 |  // (16: 4:3, pillarboxed at present)
+           (get(kGfxWidescreen) == 0 ? 1u : 0u) << 17;   // (17: widescreen hack, a wider 3D view)
 }
 
 extern "C" bool WiinxPortMenuScreenshotRequested() {
@@ -2606,7 +2629,7 @@ extern "C" int WiinxBootMenu() {
     log_line("start menu: %s", result == 0 ? "start" : "exit");
     g.boot = false;
     if (result == 0) {
-        apply_widescreen(g.settings.graphic[kGfxWidescreen] == 0);
+        apply_widescreen(g.settings.graphic[kGfxWidescreen] != 1);
     }
     Basara2SplashRestartClock();
     return result;
