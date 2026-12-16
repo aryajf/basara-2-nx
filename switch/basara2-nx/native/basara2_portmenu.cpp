@@ -542,8 +542,7 @@ bool copy_tree(const std::filesystem::path& from, const std::filesystem::path& t
     std::error_code ec;
     *files = 0;
     const std::string target = to.generic_string();
-    if (target.find("/save_backup/") == std::string::npos && target.find("/data") == std::string::npos &&
-        target.find("/save_export") == std::string::npos) {
+    if (target.find("/save_backup/") == std::string::npos && target.find("/data") == std::string::npos) {
         *error = T(T_ErrUnknownTarget);
         return false;
     }
@@ -594,8 +593,6 @@ enum ItemId : int {
     kResetBinds,
     kLanguageItem,
     kSetupControllers,
-    kExportSave,
-    kImportSave,
     kGraphic0 = 50,  // + kGraphicChoices index
     kBind0 = 100,    // + target
 };
@@ -742,7 +739,7 @@ int items_of(int tab, int* out) {
     int count = 0;
     switch (tab) {
     case kTabGame:
-        for (int id : {kFps, kScreenshot, kSaveSlot, kBackup, kRestore, kExportSave, kImportSave, kProfile, kAutoProfile, kGxTrace, kExit}) {
+        for (int id : {kFps, kScreenshot, kSaveSlot, kBackup, kRestore, kProfile, kAutoProfile, kGxTrace, kExit}) {
             out[count++] = id;
         }
         break;
@@ -833,16 +830,6 @@ void describe(int id, char* label, char* value, char (*description)[kLineText]) 
         Tf(label, kRowText, T_BackupLabel, slot);
         std::snprintf(value, kRowText, "A");
         both(T_BackupDesc0, T_BackupDesc1);
-        break;
-    case kExportSave:
-        text(label, T_ExportSave);
-        std::snprintf(value, kRowText, "A");
-        both(T_ExportDesc0, T_ExportDesc1);
-        break;
-    case kImportSave:
-        text(label, T_ImportSave);
-        std::snprintf(value, kRowText, "%s", g.confirm == kImportSave ? T(T_AgainYes) : "A");
-        both(T_ImportDesc0, T_ImportDesc1);
         break;
     case kRestore:
         Tf(label, kRowText, T_RestoreLabel, slot);
@@ -1085,70 +1072,32 @@ void do_backup() {
 void do_restore() {
     const int slot = g.settings.saveSlot;
     std::error_code ec;
-    const std::filesystem::path from = slot_dir(slot);
+    std::filesystem::path from = slot_dir(slot);
+    // (files from Dolphin may be copied in as they are, or as its data folder)
+    if (std::filesystem::is_directory(from / "data", ec)) {
+        from /= "data";
+    }
     if (!std::filesystem::exists(from, ec) || std::filesystem::is_empty(from, ec)) {
         set_status(Ts(T_SlotIsEmpty, slot + 1), kWarn);
         return;
     }
     int files = 0;
     std::string error;
-    if (!copy_tree(from, save_data_dir(), &files, &error)) {
+    // (the save replaced is kept in save_backup/before_restore)
+    const std::filesystem::path save = save_data_dir();
+    if (std::filesystem::exists(save, ec) && !std::filesystem::is_empty(save, ec) &&
+        !copy_tree(save, std::filesystem::path(WIINX_GAME_PATH("save_backup")) / "before_restore", &files, &error)) {
+        set_status(Ts(T_BackupFailed, error.c_str()), kBad);
+        log_line("restore: the save could not be kept aside: %s", error.c_str());
+        return;
+    }
+    if (!copy_tree(from, save, &files, &error)) {
         set_status(Ts(T_RestoreFailed, error.c_str()), kBad);
         log_line("restore from slot %d failed: %s", slot + 1, error.c_str());
         return;
     }
     set_status(Ts(T_Restored, files), kGood);
     log_line("restore: %d files from slot %d", files, slot + 1);
-}
-
-// The save as plain files (Dolphin's Wii/title/00010000/<id>/data): out to
-// save_export/, or in from save_import/ (the files, or a data folder of them),
-// the save replaced kept in save_backup/before_import.
-void do_export() {
-    std::error_code ec;
-    const std::filesystem::path from = save_data_dir();
-    if (!std::filesystem::exists(from, ec) || std::filesystem::is_empty(from, ec)) {
-        set_status(T(T_NoSaveYet), kWarn);
-        return;
-    }
-    int files = 0;
-    std::string error;
-    if (!copy_tree(from, std::filesystem::path(WIINX_GAME_PATH("save_export")), &files, &error)) {
-        set_status(Ts(T_BackupFailed, error.c_str()), kBad);
-        log_line("export failed: %s", error.c_str());
-        return;
-    }
-    set_status(Ts(T_Exported, files), kGood);
-    log_line("export: %d files to save_export", files);
-}
-
-void do_import() {
-    std::error_code ec;
-    std::filesystem::path from = WIINX_GAME_PATH("save_import");
-    if (std::filesystem::is_directory(from / "data", ec)) {
-        from /= "data";
-    }
-    if (!std::filesystem::exists(from, ec) || std::filesystem::is_empty(from, ec)) {
-        std::filesystem::create_directories(from, ec);  // (made, so it is there to copy into)
-        set_status(T(T_ImportNothing), kWarn);
-        return;
-    }
-    int files = 0;
-    std::string error;
-    const std::filesystem::path save = save_data_dir();
-    if (std::filesystem::exists(save, ec) && !std::filesystem::is_empty(save, ec) &&
-        !copy_tree(save, std::filesystem::path(WIINX_GAME_PATH("save_backup")) / "before_import", &files, &error)) {
-        set_status(Ts(T_BackupFailed, error.c_str()), kBad);
-        log_line("import: the save could not be kept aside: %s", error.c_str());
-        return;
-    }
-    if (!copy_tree(from, save, &files, &error)) {
-        set_status(Ts(T_RestoreFailed, error.c_str()), kBad);
-        log_line("import failed: %s", error.c_str());
-        return;
-    }
-    set_status(Ts(T_Imported, files), kGood);
-    log_line("import: %d files from %s", files, from.c_str());
 }
 
 void close_menu() {
@@ -1167,6 +1116,10 @@ void open_menu() {
     g.open = true;
     g.capture = -1;
     g.confirm = -1;
+    for (int slot = 0; slot < 3; ++slot) {
+        std::error_code ec;  // (there to copy a save from outside into)
+        std::filesystem::create_directories(slot_dir(slot), ec);
+    }
     read_slot_infos();
     set_status("", kDim);
     publish();
@@ -1217,19 +1170,6 @@ void activate(uint64_t now) {
         break;
     case kBackup:
         do_backup();
-        break;
-    case kExportSave:
-        do_export();
-        break;
-    case kImportSave:
-        if (!confirmed) {
-            g.confirm = id;
-            g.confirmUntil = now + 4000;
-            set_status(T(T_ConfirmImport), kWarn);
-        } else {
-            g.confirm = -1;
-            do_import();
-        }
         break;
     case kRestore:
         if (!confirmed) {

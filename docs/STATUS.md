@@ -1210,3 +1210,7 @@ Backup/Restore/Export/Import gagal (`cannot copy banner.bin`: `fs::copy_file` ti
 Build 42: widescreen hack (kolom x proyeksi perspektif x0,75 untuk viewport lebar; opsi Widescreen = On/Off 4:3/
 Stretched), salin file manual, updater menyimpan URL aset di `installed_release.txt` sehingga release yang dibangun
 ulang di tag yang sama tetap terdeteksi (mulai build 42).
+
+Build 43 (v0.1.1 diganti lagi): Export/Import digabung ke Backup/Restore (3 slot `save_backup/slotN/`, file Dolphin
+boleh disalin langsung; save yang diganti disimpan di `save_backup/before_restore`). Run 36: pertarungan 59-60 fps,
+build 42 terpasang, 1130 tekstur custom terdeteksi, backup berhasil (`title/00010004/5242534a/data`).
