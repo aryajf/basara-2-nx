@@ -272,7 +272,7 @@ constexpr GraphicChoice kGraphicChoices[] = {
      {T_UpscaleDesc0, T_UpscaleDesc1}},
     // (read as the game starts: in the start menu only, so a game being
     // played does not change under itself)
-    {"widescreen", T_Widescreen, {T_On, T_Off, T_Stretched}, {}, 3, 0, {T_WidescreenDesc0, T_WidescreenDesc1}, false, true},
+    {"widescreen", T_Widescreen, {T_On, T_Off}, {}, 2, 0, {T_WidescreenDesc0, T_WidescreenDesc1}, false, true},
     {"custom_textures", T_CustomTex, {T_Off, T_On}, {}, 2, 0, {T_CustomTexDesc0, T_CustomTexDesc1}, false, true},
     {"prefetch_textures", T_Prefetch, {T_Off, T_On}, {}, 2, 0, {T_PrefetchDesc0, T_PrefetchDesc1}, false, true},
 };
@@ -1775,58 +1775,39 @@ extern "C" bool WiinxPortMenuInput(uint64_t held) {
 // Render thread.
 extern "C" bool WiinxPortMenuFpsCounter() { return g_fpsMode.load(std::memory_order_relaxed) == 1; }
 
-// Dynamic resolution: the share of the chosen render size (percent) while
-// the GPU is what a screen waits for. Testing run 22: the pre-battle portraits
-// (71 layered draws a frame at 1280x720) kept the GPU 19 ms a frame at 307 MHz,
-// so that screen ran at 52 fps and its movie fell behind its audio. Lowered a
-// step when the render thread waits for the GPU more than 12 ms a present,
-// raised a step when under 5 ms for three reports (WiinxPortMenuRenderStats);
-// the game thread is the limit in battles, so they keep the full size.
-constexpr int kDynamicSteps[] = {100, 75, 55};
+// Dynamic resolution. A step down as soon as a second's frames waited for the
+// GPU more than 8 ms each, one step at a time (two seconds apart at least); a
+// step up after three calm seconds, ten seconds after the last change at the
+// earliest. A step up that falls back within ten seconds doubles that hold (to
+// 80 s at most): run 23 bounced 75-100% every few seconds. No step below 75%:
+// 55% was blurry, and a screen with little to draw stayed there for over a
+// minute (testing run 37).
+constexpr int kDynamicSteps[] = {100, 85, 75};
 std::atomic<int> g_dynamicStep{0};
 int g_dynamicCalm = 0;
-// Testing run 23: raised again three seconds after each drop, the portrait
-// screen went 75% -> 100% -> 75% every few seconds (the GPU at 0.3 ms at 75%,
-// 19 ms at 100%), and each change of size was a hitch. Now a step up waits
-// for a hold (20 s at first); a step up that falls back within 10 s doubles
-// it (up to 5 min), and a minute at full size forgets it.
-uint64_t g_dynamicHoldMs = 20000;
+constexpr uint64_t kDynamicHoldMs = 10000, kDynamicHoldMostMs = 80000;
+uint64_t g_dynamicHoldMs = kDynamicHoldMs;
 uint64_t g_dynamicChangedAt = 0;
 uint64_t g_dynamicRaisedAt = 0;
 
-// A light screen (a loading screen: few draws) raises the size while the GPU
-// idles; the battle intro that followed then ran at full size on the GPU's
-// limit for a second (testing run 34, 24.7 ms a frame). The size the last
-// heavy scene ended at is taken back as soon as a heavy one is drawn again.
-constexpr uint32_t kHeavyDraws = 600;
-int g_heavyStep = 0;
-bool g_wasHeavy = true;
-
-void UpdateDynamicResolution(uint32_t gpuWaitUsPerPresent, uint32_t drawsPerFrame) {
+void UpdateDynamicResolution(uint32_t gpuWaitUsPerPresent) {
     const uint64_t now = now_ms();
-    int step = g_dynamicStep.load(std::memory_order_relaxed);
-    const bool heavy = drawsPerFrame >= kHeavyDraws;
-    if (heavy && !g_wasHeavy && g_heavyStep > step) {
-        step = g_heavyStep;
-    } else if (heavy && g_wasHeavy) {
-        g_heavyStep = step;
-    }
-    g_wasHeavy = heavy;
-    if (g_graphic[kGfxDynamicRes].load(std::memory_order_relaxed) == 1) {  // (off in the GRAPHIC tab)
-        gpuWaitUsPerPresent = 0;
-        g_dynamicHoldMs = 0;
-    }
+    const int before = g_dynamicStep.load(std::memory_order_relaxed);
     const int last = static_cast<int>(sizeof(kDynamicSteps) / sizeof(kDynamicSteps[0])) - 1;
-    if (step == 0 && g_dynamicChangedAt != 0 && now - g_dynamicChangedAt > 60000) {
-        g_dynamicHoldMs = 20000;
-    }
-    if (gpuWaitUsPerPresent > 8000 && step < last) {  // (12 ms until build 34: run 27 lost frames at 8-14)
-        if (g_dynamicRaisedAt != 0 && now - g_dynamicRaisedAt < 10000) {
-            g_dynamicHoldMs = std::min<uint64_t>(g_dynamicHoldMs * 2, 300000);
-        }
-        ++step;
+    int step = before;
+    if (g_graphic[kGfxDynamicRes].load(std::memory_order_relaxed) == 1) {  // (off in the GRAPHIC tab)
+        step = 0;
         g_dynamicCalm = 0;
-    } else if (gpuWaitUsPerPresent < 5000 && step > 0) {
+        g_dynamicHoldMs = kDynamicHoldMs;
+    } else if (gpuWaitUsPerPresent > 8000) {
+        g_dynamicCalm = 0;
+        if (step < last && now - g_dynamicChangedAt >= 2000) {
+            if (g_dynamicRaisedAt != 0 && now - g_dynamicRaisedAt < 10000) {
+                g_dynamicHoldMs = std::min(g_dynamicHoldMs * 2, kDynamicHoldMostMs);
+            }
+            ++step;
+        }
+    } else if (gpuWaitUsPerPresent < 3000 && step > 0) {
         if (++g_dynamicCalm >= 3 && now - g_dynamicChangedAt >= g_dynamicHoldMs) {
             --step;
             g_dynamicCalm = 0;
@@ -1835,7 +1816,10 @@ void UpdateDynamicResolution(uint32_t gpuWaitUsPerPresent, uint32_t drawsPerFram
     } else {
         g_dynamicCalm = 0;
     }
-    if (step != g_dynamicStep.load(std::memory_order_relaxed)) {
+    if (step == 0 && now - g_dynamicChangedAt > 60000) {
+        g_dynamicHoldMs = kDynamicHoldMs;
+    }
+    if (step != before) {
         g_dynamicStep.store(step, std::memory_order_relaxed);
         g_dynamicChangedAt = now;
         log_line("dynamic resolution %d%% (GPU %u us a frame; next step up after %llu s)", kDynamicSteps[step],
@@ -1903,7 +1887,7 @@ extern "C" void WiinxPortMenuRenderStats(const WiinxRenderStats* stats) {
         const uint32_t presents = std::max<uint32_t>(stats->presents, 1);
         g_stats.gpuWaitUsPerFrame = stats->gpuWaitUs / presents;
         if (stats->presents >= 20) {
-            UpdateDynamicResolution(stats->gpuWaitUs / presents, stats->draws / frames);
+            UpdateDynamicResolution(stats->gpuWaitUs / presents);
         }
         g_stats.screenWaitUsPerFrame = stats->acquireWaitUs / presents;
         g_stats.skipped = stats->skipped;
@@ -2003,7 +1987,6 @@ extern "C" uint32_t WiinxPortMenuGraphicsOptions() {
            (get(kGfxFastTextures) & 1u) << 8 | (get(kGfxAntiAlias) & 1u) << 9 | (sharpen & 3u) << 10 | fsr << 12 |
            1u << 13 |  // (bit 13: the draw pipe, always on since build 40)
            (get(kGfxCustomTextures) & 1u) << 14 | (get(kGfxPrefetch) & 1u) << 15 |
-           (get(kGfxWidescreen) == 1 ? 1u : 0u) << 16 |  // (16: 4:3, pillarboxed at present)
            (get(kGfxWidescreen) == 0 ? 1u : 0u) << 17;   // (17: widescreen hack, a wider 3D view)
 }
 
@@ -2569,7 +2552,7 @@ extern "C" int WiinxBootMenu() {
     log_line("start menu: %s", result == 0 ? "start" : "exit");
     g.boot = false;
     if (result == 0) {
-        apply_widescreen(g.settings.graphic[kGfxWidescreen] != 1);
+        apply_widescreen(true);  // (both choices fill the 16:9 screen)
     }
     Basara2SplashRestartClock();
     return result;

@@ -1282,7 +1282,7 @@ index 07dd6bf..908114b 100644
      if (mDraw) {
          mDraw(draw);
 diff --git a/src/format/gx/state.cpp b/src/format/gx/state.cpp
-index 84704bf..cac56ef 100644
+index 84704bf..68d7823 100644
 --- a/src/format/gx/state.cpp
 +++ b/src/format/gx/state.cpp
 @@ -526,7 +526,7 @@ bool State::XfUnchanged(std::uint32_t address, const std::uint32_t* words, std::
@@ -1317,13 +1317,14 @@ index 84704bf..cac56ef 100644
  void State::XfUniforms(std::vector<std::uint8_t>& out) const {
      out.assign(kXfBlockSize, 0);
      PutRows(out, 0, mPosRows.data(), 30);
-@@ -928,6 +933,13 @@ void State::XfUniforms(std::vector<std::uint8_t>& out) const {
+@@ -928,6 +933,14 @@ void State::XfUniforms(std::vector<std::uint8_t>& out) const {
      PutRows(out, 960, mTexRows.data(), 30);
      PutRows(out, 1440, mPostRows.data(), 60);
      PutRows(out, 2400, mProj.data(), 4);
 +    // (the 3D scene only: 2D is orthographic, and small viewports are pictures
-+    // drawn to be textures)
-+    if (g_wideScale != 1.0f && !mProjOrtho && (mViewport[0] >= 300.0f || mViewport[0] <= -300.0f)) {
++    // drawn to be textures. The half width: Basara 2 Heroes draws 448 wide, 224 -
++    // a threshold of 300 kept the hack from ever running, build 42-43)
++    if (g_wideScale != 1.0f && !mProjOrtho && (mViewport[0] >= 200.0f || mViewport[0] <= -200.0f)) {
 +        const std::array<float, 4> row{mProj[0][0] * g_wideScale, mProj[0][1] * g_wideScale,
 +                                       mProj[0][2] * g_wideScale, mProj[0][3] * g_wideScale};
 +        PutRows(out, 2400, &row, 1);

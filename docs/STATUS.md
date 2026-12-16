@@ -1214,3 +1214,8 @@ ulang di tag yang sama tetap terdeteksi (mulai build 42).
 Build 43 (v0.1.1 diganti lagi): Export/Import digabung ke Backup/Restore (3 slot `save_backup/slotN/`, file Dolphin
 boleh disalin langsung; save yang diganti disimpan di `save_backup/before_restore`). Run 36: pertarungan 59-60 fps,
 build 42 terpasang, 1130 tekstur custom terdeteksi, backup berhasil (`title/00010004/5242534a/data`).
+
+Build 44 (v0.1.1 diganti lagi): widescreen hack build 42-43 tidak pernah aktif - game menggambar 448x392 (setengah
+lebar viewport 224), ambangnya 300; sekarang 200. Widescreen hanya On (hack) / Off (4:3 ditarik); pilihan 4:3 dengan
+sisi hitam dibuang. Dynamic resolution disederhanakan: langkah 100/85/75 (55% dibuang), turun satu langkah tiap >8 ms
+tunggu GPU (jarak >=2 s), naik setelah 3 s tenang dan 10 s (digandakan sampai 80 s kalau jatuh lagi). Belum diuji.
