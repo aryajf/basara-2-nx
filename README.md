@@ -75,6 +75,7 @@ Fakta disc dan executable: [docs/FACTS.md](docs/FACTS.md).
    ├── basara2-nx.nro                 (yang dijalankan dari homebrew menu)
    ├── splash.rgba                    (gambar splash, opsional)
    ├── disc/                          (sys\ dan files\ dari disc sendiri)
+   ├── disc2/                         (opsional: versi terjemahan Indonesia)
    └── system/                        (Wii yang diemulasikan)
        ├── dsp_coef.bin               (ROM koefisien DSP, dari Dolphin, GPL)
        └── bootstrap/shared2/wc24/    (file awal NAND baru, dari Dolphin; WAJIB)
@@ -107,6 +108,13 @@ Saat NRO dijalankan, menu utama muncul lebih dulu: **Mulai game**,
 **Pengaturan**, **Update game**, **Keluar**, di kolom kiri layar. Pilih dengan
 stik, D-pad (A untuk memilih) atau sentuh layar.
 
+**Mulai game** membuka pilihan versi: **Original** (`disc/`) atau
+**Indonesia** (`disc2/`, hasil ekstrak ISO terjemahan:
+`tools\extract-disc.ps1 -Iso "... Indonesia.iso" -Out output -Name disc2`).
+Versi yang foldernya tidak ada atau tidak lengkap tampil abu-abu. Keduanya satu
+kode (`main.dol` terjemahan hanya beda teks judul save), jadi satu NRO, dan
+save-nya sama (folder NAND yang sama).
+
 - **Pengaturan** membuka panel yang sama dengan menu di dalam game (semua tab,
   termasuk bahasa), juga bisa disentuh; B kembali dan menyimpan. Item yang
   baru berarti setelah game jalan (keluar, screenshot, profiler, trace, layar
@@ -128,10 +136,11 @@ stik, D-pad (A untuk memilih) atau sentuh layar.
   rilis berupa versi (`v0.1.0`; sama dengan versi NRO yang jalan = sudah
   terbaru). NRO berisi kode game hasil terjemahan: hanya boleh dilampirkan ke
   rilis bila repo itu privat (lalu isi `token`, izin Contents: read saja).
-- Latar: `tools\make-menu-art.ps1` mengubah `main-menu.jpg` (root repo) menjadi
-  `switch/basara2-nx/main-menu.rgba`; musik: `main-menu.mp3` (root repo).
-  Keduanya disalin `build-basara.sh --stage` ke folder game dan tidak
-  di-commit. Tanpa keduanya: latar polos tanpa musik.
+- Gambar: `tools\make-menu-art.ps1` membuat latar, tombol sapuan kuas, kartu
+  popup dan font tulisan tangan dari `main-menu-v2.png` dan `menu-popup.png`
+  (root repo), dan `build-basara.sh` menanamnya ke NRO (updater ikut
+  membawanya). Musik: `main-menu.mp3` (root repo), disalin `--stage`. Tidak ada
+  yang di-commit. Tanpa gambar: menu polos.
 
 ## Menu setting di dalam game
 
@@ -182,6 +191,7 @@ profiler (`logs/pcsamples.bin`) dibaca dengan `tools/analysis/pcprof.py`.
 | `tools/listen-log.ps1` | penerima log UDP dari Switch (opsional) |
 | `tools/make-icon.ps1` | ikon NRO 256x256 dari `cover-art.jpg` |
 | `tools/make-splash.ps1` | splash 1280x720 (RGBA mentah) dari `splashscreen.jpg` |
+| `tools/make-menu-art.ps1` | gambar menu utama dari dua gambar desain, ditanam ke NRO |
 | `tools/make-menu-font.ps1` | font menu (atlas glyph Latin, Kirilik, Jepang dari Yu Gothic UI), dijalankan otomatis oleh `build-basara.sh` |
 | `tools/analysis/` | alat analisis DOL, dump memori, dan profil (`pcprof.py`) |
 | `patches/libdol-nx/` | patch untuk toolkit yang dibutuhkan game ini |

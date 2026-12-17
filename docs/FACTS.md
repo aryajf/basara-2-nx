@@ -117,3 +117,11 @@ PS2). Ada 25 folder di FST, tapi semuanya kosong.
 
 - Frame rate asli (30 atau 60 fps) di menu dan gameplay.
 - Video referensi: logo Capcom, menu, satu stage, satu cutscene.
+
+## Versi terjemahan Indonesia (`Sengoku Basara 2 Heroes Indonesia.iso`)
+
+Game ID `RBSJ08`, Title ID `000100005242534a` (sama dengan asli). Diekstrak ke
+`output/disc2`. `main.dol` SHA-256 `8f368ecf...0d61`: section kode identik
+dengan asli (FNV-1a 64 per 8 byte = `332c83583dd12231`), data beda hanya 64 byte
+di `0x804DDA18` (judul save data: "Basara 2 Heroes 2 in 1 Data simpan"). File
+yang beda ukuran: `linkData.afs`, `linkDt01.afs`, `opening.bnr`.

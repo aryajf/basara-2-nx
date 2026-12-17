@@ -98,6 +98,31 @@ for f in "$template"/native/*.cpp "$template"/native/*.inc; do
     [ -f "$f" ] || continue
     sync_file "$f" "$game/native/$(basename "$f")"
 done
+# The start menu's art (v0.2.0): made by tools/make-menu-art.ps1 from the
+# design images main-menu-v2.png and menu-popup.png (not committed), put into
+# the NRO by native/basara2_menuart.cpp. Without them the menu is plain.
+art=$template/native/basara2_menu_art.bin
+if [ -f "$repo/main-menu-v2.png" ] && [ -f "$repo/menu-popup.png" ] && command -v powershell.exe >/dev/null 2>&1; then
+    if [ ! -f "$art" ] || [ "$repo/main-menu-v2.png" -nt "$art" ] || [ "$repo/menu-popup.png" -nt "$art" ] ||
+        [ "$repo/tools/make-menu-art.ps1" -nt "$art" ] || [ "$menu_text" -nt "$art" ]; then
+        echo "== aset menu (tools/make-menu-art.ps1)"
+        powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(wslpath -w "$repo/tools/make-menu-art.ps1")"
+    fi
+fi
+if [ -f "$art" ]; then
+    if ! cmp -s "$art" "$game/native/basara2_menu_art.bin"; then
+        cp "$art" "$game/native/basara2_menu_art.bin"
+        # (.incbin is no dependency the build sees)
+        touch "$game/native/basara2_menuart.cpp"
+        echo "   diperbarui: native/basara2_menu_art.bin"
+    fi
+    printf '#define BASARA2_MENU_ART_FILE "%s"\n' "$game/native/basara2_menu_art.bin" >"$game/native/art_path.tmp"
+    sync_file "$game/native/art_path.tmp" "$game/native/basara2_menu_art_path.inc"
+    rm -f "$game/native/art_path.tmp"
+else
+    echo "   tanpa gambar desain: menu awal polos" >&2
+    rm -f "$game/native/basara2_menu_art.bin" "$game/native/basara2_menu_art_path.inc"
+fi
 [ "$(readlink "$game/disc" 2>/dev/null)" = "$disc" ] || ln -sfn "$disc" "$game/disc"
 
 if [ ! -f "$game/functions.map" ]; then
@@ -189,11 +214,8 @@ if [ -n "$stage" ]; then
     [ -f "$template/splash.rgba" ] && cp "$template/splash.rgba" "$out/"
     # The stable settings profile, beside (not over) the player's own port_settings.ini
     [ -f "$template/port_settings.stable.ini" ] && cp "$template/port_settings.stable.ini" "$out/"
-    # The start menu (native/basara2_portmenu.cpp, WiinxBootMenu): its picture
-    # (tools/make-menu-art.ps1 from main-menu.jpg) and music (main-menu.mp3 in
-    # the repo's root), neither committed; without them a plain background and
-    # no music.
-    [ -f "$template/main-menu.rgba" ] && cp "$template/main-menu.rgba" "$out/"
+    # The start menu's music (main-menu.mp3 in the repo's root, not
+    # committed); its pictures are inside the NRO.
     [ -f "$repo/main-menu.mp3" ] && cp "$repo/main-menu.mp3" "$out/"
     # Certificates for the start menu's update check (libcurl with mbedTLS
     # verifies GitHub against them): Mozilla's bundle as curl publishes it,
@@ -204,6 +226,7 @@ if [ -n "$stage" ]; then
     fi
     [ -f "$template/cacert.pem" ] && cp "$template/cacert.pem" "$out/system/cacert.pem"
     echo "== kartu SD disusun di $stage (salin folder switch ke root kartu SD)"
+    echo "   versi Indonesia (opsional): folder disc hasil ekstrak ISO terjemahan -> sdmc:/switch/basara2-nx/disc2/"
     if [ -f "$out/disc/sys/main.dol" ]; then
         echo "   disc/ sudah ada di sana (atau junction ke $disc)"
     else

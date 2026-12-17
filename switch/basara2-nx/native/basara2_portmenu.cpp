@@ -327,6 +327,7 @@ struct Settings {
     int saveSlot = 0;            // 0..2
     int autoProfile = 1;         // a 30 s profile and a GX trace, once, when a battle is first drawn
     int language = kLangEnglish;  // the menu's (LANGUAGE tab)
+    int gameVersion = 0;          // last chosen in the start menu: 0 original, 1 Indonesia
     int graphic[kGraphicCount];  // kGraphicChoices: the value chosen for each
     int bind[kTargetCount];
     Settings() {
@@ -416,6 +417,8 @@ void load_settings(Settings& settings) {
                     settings.language = l;
                 }
             }
+        } else if (key == "game_version") {
+            settings.gameVersion = number == 1 ? 1 : 0;
         } else if (key == "auto_profile") {
             settings.autoProfile = number ? 1 : 0;
         } else if (const int g = graphic_by_key(key); g >= 0) {
@@ -466,6 +469,7 @@ bool save_settings(const Settings& settings) {
                  "# fast_textures 0 akurat 1 cepat; frameskip 0 mati 1 auto; frame_pacing 0 wii 1 cepat\n",
                  settings.fps, settings.resolution[0], settings.resolution[1], settings.saveSlot,
                  settings.autoProfile, kLanguageKeys[std::clamp(settings.language, 0, kLanguageCount - 1)]);
+    std::fprintf(file, "game_version = %d\n", settings.gameVersion);
     for (int g = 0; g < kGraphicCount; ++g) {
         std::fprintf(file, "%s = %d\n", kGraphicChoices[g].key, settings.graphic[g]);
     }
@@ -2134,6 +2138,9 @@ extern "C" bool Basara2UpdateBusy();
 extern "C" int Basara2UpdateState(char* tag, size_t tagSize, char* error, size_t errorSize, uint32_t* percent);
 extern "C" void Basara2UpdateFinish();
 extern "C" void Basara2SplashRestartClock();
+extern "C" bool Basara2DiscAvailable(int version);      // (basara2_version.cpp)
+extern "C" void Basara2SelectVersion(int version);
+extern "C" const uint8_t* Basara2MenuArt(const char* name, uint32_t* width, uint32_t* height);  // (basara2_menuart.cpp)
 
 namespace basara2_menu {
 namespace {
@@ -2141,35 +2148,66 @@ namespace {
 constexpr int kScreenW = 1280, kScreenH = 720;
 constexpr int kStartItems = 4;
 constexpr TextId kStartTexts[kStartItems] = {T_MainStart, T_MainSettings, T_MainUpdate, T_MainExit};
-constexpr int kItemX = 36, kItemW = 288, kItemH = 64, kItemGap = 20, kItemTop = 120;  // (above the logo)
+// (the design, 1672x941, brought to 1280x720: tools/make-menu-art.ps1)
+constexpr int kItemCentre[kStartItems] = {173, 247, 319, 394};
+constexpr int kRedX = 38, kDarkX = 34, kLabelX = 130, kItemRight = 434, kItemHalf = 34;
+constexpr int kCardX = 320, kCardY = 193, kCardW = 640, kCardH = 334;
+struct Box {
+    int x, y, w, h;
+    bool has(int px, int py) const { return px >= x && px < x + w && py >= y && py < y + h; }
+};
+constexpr Box kVersionBox[2] = {{424, 312, 436, 64}, {424, 382, 436, 62}};
+constexpr Box kCancelBox{500, 462, 280, 44};
 
 #ifndef WIINX_GAME_VERSION
-#define WIINX_GAME_VERSION "0.1.1"
+#define WIINX_GAME_VERSION "0.2.0"
 #endif
 constexpr int kPanelX = (kScreenW - static_cast<int>(kMenuWidth)) / 2 + 60, kPanelY = 60;  // the settings
 
-// the picture (its own brightness: testing run 24 found the darkened column too
-// dark), or a plain gradient without it
-std::vector<uint32_t> start_menu_art() {
-    std::vector<uint32_t> art(static_cast<size_t>(kScreenW) * kScreenH);
-    bool loaded = false;
-    if (FILE* file = std::fopen(WIINX_GAME_PATH("main-menu.rgba"), "rb")) {
-        loaded = std::fread(art.data(), 4, art.size(), file) == art.size();
-        std::fclose(file);
-    }
-    if (!loaded) {
-        for (int y = 0; y < kScreenH; ++y) {
-            const uint32_t v = static_cast<uint32_t>(40 + y * 40 / kScreenH);
-            std::fill(art.begin() + y * kScreenW, art.begin() + (y + 1) * kScreenW, rgb(v, v / 2 + 10, v / 2));
-        }
-    }
+struct Sprite {
+    const uint8_t* p = nullptr;  // RGBA, straight alpha
+    int w = 0, h = 0;
+};
+struct HandFont {
+    const uint8_t* table = nullptr;  // {u32 codepoint, u32 offset, u16 width, u16 advance}
+    int height = 0, count = 0;
+};
+struct StartArt {
+    Sprite bg, red, dark, card;
+    HandFont big, small, title;
+};
+
+StartArt start_art() {
+    StartArt art;
+    const auto sprite = [](const char* name) {
+        Sprite s;
+        uint32_t w = 0, h = 0;
+        s.p = Basara2MenuArt(name, &w, &h);
+        s.w = static_cast<int>(w);
+        s.h = static_cast<int>(h);
+        return s;
+    };
+    const auto font = [](const char* name) {
+        HandFont f;
+        uint32_t h = 0, n = 0;
+        f.table = Basara2MenuArt(name, &h, &n);
+        f.height = static_cast<int>(h);
+        f.count = static_cast<int>(n);
+        return f;
+    };
+    art.bg = sprite("bg");
+    art.red = sprite("red");
+    art.dark = sprite("dark");
+    art.card = sprite("card");
+    art.big = font("font1");
+    art.small = font("font2");
+    art.title = font("font3");
     return art;
 }
 
 int start_item_at(int x, int y) {
     for (int i = 0; i < kStartItems; ++i) {
-        const int top = kItemTop + i * (kItemH + kItemGap);
-        if (x >= kItemX && x < kItemX + kItemW && y >= top && y < top + kItemH) {
+        if (x >= kDarkX && x < kItemRight && y >= kItemCentre[i] - kItemHalf && y < kItemCentre[i] + kItemHalf) {
             return i;
         }
     }
@@ -2310,51 +2348,221 @@ int text_bold_width(const char* s) {
     return width + 1;
 }
 
-// text at half the menu font's size: each glyph's alpha averaged over 2x2
-void text_half(Canvas& c, int x, int y, const char* s, uint32_t color) {
-    while (*s) {
-        const uint32_t codepoint = next_codepoint(s);
-        const MenuGlyph* g = glyph_of(codepoint);
-        if (!g) {
-            g = glyph_of('?');
-        }
-        if (!g) {
-            x += 4 * kU;
+
+// how a sprite is drawn: as it is, greyed (a version the player does not have),
+// or as one flat colour (a glow)
+enum class Paint { Plain, Grey, Glow };
+
+void blit(Canvas& c, const Sprite& s, int x, int y, int w, int h, Paint paint = Paint::Plain, uint32_t glow = 0,
+          uint32_t opacity = 255) {
+    if (!s.p || w <= 0 || h <= 0) {
+        return;
+    }
+    for (int oy = 0; oy < h; ++oy) {
+        const int py = y + oy;
+        if (py < 0 || py >= c.height) {
             continue;
         }
-        for (int gy = 0; gy + 1 < kMenuFontHeight; gy += 2) {
-            const uint8_t* row0 = kMenuGlyphAlpha + g->offset + gy * g->width;
-            const uint8_t* row1 = row0 + g->width;
-            for (int gx = 0; gx + 1 < g->width; gx += 2) {
-                const uint32_t a = (row0[gx] + row0[gx + 1] + row1[gx] + row1[gx + 1]) / 4;
-                const int px = x + gx / 2, py = y + gy / 2;
+        const float sy = std::clamp((oy + 0.5f) * s.h / h - 0.5f, 0.0f, static_cast<float>(s.h - 1));
+        const int y0 = static_cast<int>(sy), y1 = std::min(y0 + 1, s.h - 1);
+        const float fy = sy - y0;
+        for (int ox = 0; ox < w; ++ox) {
+            const int px = x + ox;
+            if (px < 0 || px >= c.width) {
+                continue;
+            }
+            const float sx = std::clamp((ox + 0.5f) * s.w / w - 0.5f, 0.0f, static_cast<float>(s.w - 1));
+            const int x0 = static_cast<int>(sx), x1 = std::min(x0 + 1, s.w - 1);
+            const float fx = sx - x0;
+            // (bilinear with the colours weighted by their alpha: the clear
+            // pixels around a stroke are black and would rim it)
+            float r = 0, g = 0, b = 0, a = 0;
+            const auto take = [&](int tx, int ty, float weight) {
+                const uint8_t* t = s.p + (static_cast<size_t>(ty) * s.w + tx) * 4;
+                const float wa = weight * t[3];
+                r += wa * t[0];
+                g += wa * t[1];
+                b += wa * t[2];
+                a += wa;
+            };
+            take(x0, y0, (1 - fx) * (1 - fy));
+            take(x1, y0, fx * (1 - fy));
+            take(x0, y1, (1 - fx) * fy);
+            take(x1, y1, fx * fy);
+            if (a < 1.0f) {
+                continue;
+            }
+            uint32_t color;
+            if (paint == Paint::Glow) {
+                color = glow;
+            } else {
+                float cr = r / a, cg = g / a, cb = b / a;
+                if (paint == Paint::Grey) {
+                    cr = cg = cb = 118.0f + (0.30f * cr + 0.59f * cg + 0.11f * cb) * 0.36f;
+                }
+                color = rgb(static_cast<uint32_t>(cr), static_cast<uint32_t>(cg), static_cast<uint32_t>(cb));
+            }
+            uint32_t& pixel = c.pixels[py * c.width + px];
+            pixel = blend(pixel, color, static_cast<uint32_t>(a) * opacity / 255);
+        }
+    }
+}
+
+// a glyph of the handwritten font: its row in the table, or -1
+int hand_glyph(const HandFont& f, uint32_t codepoint) {
+    int lo = 0, hi = f.count - 1;
+    while (lo <= hi) {
+        const int mid = (lo + hi) / 2;
+        uint32_t cp;
+        std::memcpy(&cp, f.table + mid * 12, 4);
+        if (cp == codepoint) {
+            return mid;
+        }
+        cp < codepoint ? lo = mid + 1 : hi = mid - 1;
+    }
+    return -1;
+}
+
+int hand_width(const HandFont& f, const char* s) {
+    if (!f.table) {
+        return text_bold_width(s);
+    }
+    int width = 0;
+    while (*s) {
+        const int i = hand_glyph(f, next_codepoint(s));
+        if (i >= 0) {
+            uint16_t advance;
+            std::memcpy(&advance, f.table + i * 12 + 10, 2);
+            width += advance + 1;
+        } else {
+            width += f.height / 3;
+        }
+    }
+    return width;
+}
+
+// text in the handwritten font, centred on the line y
+void hand_text(Canvas& c, const HandFont& f, int x, int centre, const char* s, uint32_t color) {
+    if (!f.table) {
+        text_bold(c, x, centre - kMenuFontHeight * 3 / 4, s, color);
+        return;
+    }
+    const uint8_t* alpha = f.table + static_cast<size_t>(f.count) * 12;
+    // (the glyphs' own line sits a little above the cell's middle)
+    const int top = centre - f.height / 2;
+    while (*s) {
+        const int i = hand_glyph(f, next_codepoint(s));
+        if (i < 0) {
+            x += f.height / 3;
+            continue;
+        }
+        uint32_t offset;
+        uint16_t width, advance;
+        std::memcpy(&offset, f.table + i * 12 + 4, 4);
+        std::memcpy(&width, f.table + i * 12 + 8, 2);
+        std::memcpy(&advance, f.table + i * 12 + 10, 2);
+        const uint8_t* g = alpha + offset;
+        const int left = x - f.height / 12;
+        for (int gy = 0; gy < f.height; ++gy) {
+            for (int gx = 0; gx < width; ++gx) {
+                const uint8_t a = g[gy * width + gx];
+                const int px = left + gx, py = top + gy;
                 if (a != 0 && px >= 0 && px < c.width && py >= 0 && py < c.height) {
                     uint32_t& pixel = c.pixels[py * c.width + px];
                     pixel = blend(pixel, color, a);
                 }
             }
         }
-        x += (g->advance + 1) / 2;
+        x += advance + 1;
     }
 }
 
-void draw_start_menu(uint32_t* screen, const std::vector<uint32_t>& art, int selected, bool settings,
-                     const std::string& note, uint32_t noteColor) {
-    std::memcpy(screen, art.data(), art.size() * 4);
-    Canvas c{screen, kScreenW, kScreenH};
-    for (int i = 0; i < kStartItems; ++i) {
-        const int top = kItemTop + i * (kItemH + kItemGap);
-        const bool on = i == selected && !settings;
-        c.fill(kItemX, top, kItemW, kItemH, on ? rgb(122, 22, 24) : rgb(24, 26, 36));
-        c.frame(kItemX, top, kItemW, kItemH, on ? kGold : rgb(70, 74, 90));
-        const char* label = T(kStartTexts[i]);
-        c.text(kItemX + 24, top + (kItemH - kMenuFontHeight) / 2, label, on ? kWhite : kDim);
+// the d-pad, a small cross
+void dpad_icon(Canvas& c, int x, int y, uint32_t color) {
+    c.fill(x + 8, y - 12, 8, 24, color);
+    c.fill(x, y - 4, 24, 8, color);
+}
+
+struct Popup {
+    bool open = false;
+    int pick = 0;
+    bool have[2] = {false, false};
+    std::string note;
+    uint64_t noteUntil = 0;
+};
+
+void draw_popup(Canvas& c, const StartArt& art, const Popup& popup) {
+    dim_rect(c.pixels, 0, 0, kScreenW, kScreenH, 140);
+    if (art.card.p) {
+        blit(c, art.card, kCardX, kCardY, kCardW, kCardH);
+    } else {
+        c.fill(kCardX, kCardY, kCardW, kCardH, rgb(236, 226, 214));
     }
-    // who ported it and which version, small, top left (drawn here, not in the
-    // picture)
+    constexpr uint32_t kInk = rgb(32, 26, 26);
+    const char* title = T(T_PickVersion);
+    hand_text(c, art.title, kScreenW / 2 - hand_width(art.title, title) / 2, kCardY + 58, title, kInk);
+    const TextId names[2] = {T_VerOriginal, T_VerIndonesia};
+    for (int i = 0; i < 2; ++i) {
+        const Box& box = kVersionBox[i];
+        const bool on = popup.pick == i;
+        const Sprite& stroke = on && popup.have[i] ? art.red : art.dark;
+        if (on) {  // (the design's pink glow round the chosen one)
+            blit(c, stroke, box.x - 7, box.y - 6, box.w + 14, box.h + 12, Paint::Glow, rgb(255, 92, 120), 130);
+        }
+        if (stroke.p) {
+            blit(c, stroke, box.x, box.y, box.w, box.h, popup.have[i] ? Paint::Plain : Paint::Grey);
+        } else {
+            c.fill(box.x, box.y, box.w, box.h,
+                   !popup.have[i] ? rgb(140, 140, 140) : on ? rgb(150, 12, 20) : rgb(40, 40, 44));
+        }
+        const char* name = T(names[i]);
+        hand_text(c, art.big, kScreenW / 2 - hand_width(art.big, name) / 2 + 8, box.y + box.h / 2, name,
+                  rgb(255, 255, 255));
+    }
+    // "- (B) Batal -"
+    const char* cancel = T(T_PopupCancel);
+    const int word = hand_width(art.small, cancel);
+    const int total = 30 + 12 + word;
+    const int left = kScreenW / 2 - total / 2, y = kCancelBox.y + kCancelBox.h / 2;
+    c.fill(left - 100, y - 1, 80, 2, kInk);
+    c.fill(left + total + 20, y - 1, 80, 2, kInk);
+    c.fill(left + 2, y - 15, 26, 30, kInk);
+    c.fill(left, y - 13, 30, 26, kInk);
+    text_bold(c, left + 15 - text_bold_width("B") / 2, y - kMenuFontHeight * 3 / 4, "B", rgb(255, 255, 255));
+    hand_text(c, art.small, left + 42, y, cancel, kInk);
+    if (!popup.note.empty()) {
+        const int width = hand_width(art.small, popup.note.c_str()) + 48;
+        const int x = kScreenW / 2 - width / 2, top = kCardY + kCardH + 10;
+        c.fill(x, top, width, 46, rgb(128, 16, 22));
+        hand_text(c, art.small, x + 24, top + 23, popup.note.c_str(), rgb(255, 255, 255));
+    }
+}
+
+void draw_start_menu(uint32_t* screen, const StartArt& art, int selected, bool settings, const Popup& popup,
+                     const std::string& note, uint32_t noteColor) {
+    Canvas c{screen, kScreenW, kScreenH};
+    if (art.bg.p && art.bg.w == kScreenW && art.bg.h == kScreenH) {
+        std::memcpy(screen, art.bg.p, static_cast<size_t>(kScreenW) * kScreenH * 4);
+    } else {
+        for (int y = 0; y < kScreenH; ++y) {
+            c.fill(0, y, kScreenW, 1, rgb(236 - y / 12, 228 - y / 12, 212 - y / 12));
+        }
+    }
+    for (int i = 0; i < kStartItems; ++i) {
+        const int centre = kItemCentre[i];
+        const bool on = i == selected && !settings;
+        const Sprite& stroke = on ? art.red : art.dark;
+        if (stroke.p) {
+            blit(c, stroke, on ? kRedX : kDarkX, centre - stroke.h / 2, stroke.w, stroke.h);
+        } else {
+            c.fill(kDarkX, centre - 30, kItemRight - kDarkX, 60, on ? rgb(150, 12, 20) : rgb(40, 40, 44));
+        }
+        hand_text(c, art.big, kLabelX + (on ? 4 : 0), centre, T(kStartTexts[i]), rgb(255, 255, 255));
+    }
+    // who ported it and which version, top left
     {
         const std::string credit = std::string(T(T_PortBy)) + WIINX_GAME_VERSION;
-        text_bold(c, 18, 12, credit.c_str(), rgb(52, 52, 60));  // (dark grey, bold, no band behind)
+        hand_text(c, art.small, 22, 30, credit.c_str(), rgb(20, 16, 16));
     }
     uint32_t updateColor = kWhite;
     std::string line = start_menu_update_line(&updateColor);
@@ -2364,16 +2572,29 @@ void draw_start_menu(uint32_t* screen, const std::vector<uint32_t>& art, int sel
     }
     if (!line.empty()) {
         // (under the buttons, on a dark band)
-        const int top = kItemTop + kStartItems * (kItemH + kItemGap) + 4;
-        const int width = std::min(text_width(line.c_str()) + 32, kScreenW - kItemX);
-        dim_rect(screen, kItemX - 12, top, width, 40, 200);
-        c.text(kItemX + 4, top + (40 - kMenuFontHeight) / 2, line.c_str(), updateColor);
+        const int top = kItemCentre[kStartItems - 1] + 48;
+        const int width = std::min(text_width(line.c_str()) + 32, kScreenW - kDarkX);
+        dim_rect(screen, kDarkX, top, width, 40, 210);
+        c.text(kDarkX + 16, top + (40 - kMenuFontHeight) / 2, line.c_str(), updateColor);
     }
-    // the hint, bottom right (the logo is bottom left)
-    const char* hint = T(settings ? T_SettingsHint : T_MainHint);
-    const int hintW = text_width(hint) + 32;
-    dim_rect(screen, kScreenW - hintW, kScreenH - 40, hintW, 40, 170);
-    c.text(kScreenW - hintW + 16, kScreenH - 40 + (40 - kMenuFontHeight) / 2, hint, kDim);
+    // the hint, bottom right, on the design's dark band
+    constexpr int kHintRight = 1262, kHintY = 692;
+    constexpr uint32_t kHintColor = rgb(236, 236, 236);
+    if (settings) {
+        const char* hint = T(T_SettingsHint);
+        const int width = text_width(hint);
+        dim_rect(screen, kHintRight - width - 16, kHintY - 22, width + 34, 44, 200);
+        c.text(kHintRight - width, kHintY - kMenuFontHeight / 2, hint, kHintColor);
+    } else {
+        const char* first = T(T_HintSelect);
+        const char* last = T(T_HintTouch);
+        const int a = text_bold_width(first), b = text_bold_width(last);
+        const int left = kHintRight - a - 8 - 24 - 2 - b;
+        dim_rect(screen, left - 16, kHintY - 22, kHintRight - left + 34, 44, 140);
+        text_bold(c, left, kHintY - kMenuFontHeight * 3 / 4, first, kHintColor);
+        dpad_icon(c, left + a + 8, kHintY, kHintColor);
+        text_bold(c, left + a + 34, kHintY - kMenuFontHeight * 3 / 4, last, kHintColor);
+    }
     if (settings) {
         View v;
         {
@@ -2385,6 +2606,9 @@ void draw_start_menu(uint32_t* screen, const std::vector<uint32_t>& art, int sel
             std::memcpy(screen + (kPanelY + static_cast<int>(y)) * kScreenW + kPanelX, g_menuPixels + y * kMenuWidth,
                         kMenuWidth * 4);
         }
+    }
+    if (popup.open) {
+        draw_popup(c, art, popup);
     }
 }
 
@@ -2434,8 +2658,10 @@ extern "C" int WiinxBootMenu() {
     start();
     g.boot = true;
     log_line("start menu");
-    const std::vector<uint32_t> art = start_menu_art();
-    std::vector<uint32_t> screen(art.size());
+    const StartArt art = start_art();
+    log_line("start menu art: %s", art.bg.p ? "the design's" : "none in this build (plain)");
+    std::vector<uint32_t> screen(static_cast<size_t>(kScreenW) * kScreenH);
+    Popup popup;
 
     Framebuffer fb;
     if (R_FAILED(framebufferCreate(&fb, nwindowGetDefault(), kScreenW, kScreenH, PIXEL_FORMAT_RGBA_8888, 2))) {
@@ -2472,8 +2698,39 @@ extern "C" int WiinxBootMenu() {
         if (now >= noteUntil) {
             note.clear();
         }
+        if (now >= popup.noteUntil) {
+            popup.note.clear();
+        }
 
-        if (settings) {
+        if (popup.open) {
+            if (keyUp.fire(held & HidNpadButton_AnyUp, now) || keyDown.fire(held & HidNpadButton_AnyDown, now)) {
+                popup.pick ^= 1;
+                popup.note.clear();
+            }
+            bool choose = (pressed & HidNpadButton_A) != 0;
+            bool cancel = (pressed & HidNpadButton_B) != 0;
+            if (tap) {
+                if (kVersionBox[0].has(tx, ty) || kVersionBox[1].has(tx, ty)) {
+                    popup.pick = kVersionBox[1].has(tx, ty) ? 1 : 0;
+                    choose = true;
+                } else if (kCancelBox.has(tx, ty) || !Box{kCardX, kCardY, kCardW, kCardH}.has(tx, ty)) {
+                    cancel = true;
+                }
+            }
+            if (cancel) {
+                popup.open = false;
+            } else if (choose) {
+                if (popup.have[popup.pick]) {
+                    g.settings.gameVersion = popup.pick;
+                    g.dirty = true;
+                    Basara2SelectVersion(popup.pick);
+                    result = 0;
+                } else {
+                    popup.note = T(T_NoGame);
+                    popup.noteUntil = now + 3000;
+                }
+            }
+        } else if (settings) {
             if (tap) {
                 start_menu_touch_settings(tx, ty, now);
             }
@@ -2504,13 +2761,30 @@ extern "C" int WiinxBootMenu() {
             const bool busy = Basara2UpdateBusy();
             switch (chosen) {
             case 0:
+                if (busy) {
+                    note = T(T_UpdateBusy);
+                    noteColor = kWarn;
+                    noteUntil = now + 3000;
+                    break;
+                }
+                popup = Popup{};
+                popup.open = true;
+                popup.have[0] = Basara2DiscAvailable(0);
+                popup.have[1] = Basara2DiscAvailable(1);
+                popup.pick = g.settings.gameVersion;
+                if (!popup.have[popup.pick] && popup.have[1 - popup.pick]) {
+                    popup.pick = 1 - popup.pick;
+                }
+                log_line("versions here: original %s, Indonesia %s", popup.have[0] ? "yes" : "no",
+                         popup.have[1] ? "yes" : "no");
+                break;
             case 3:
                 if (busy) {
                     note = T(T_UpdateBusy);
                     noteColor = kWarn;
                     noteUntil = now + 3000;
                 } else {
-                    result = chosen == 0 ? 0 : 1;
+                    result = 1;
                 }
                 break;
             case 1:
@@ -2532,7 +2806,7 @@ extern "C" int WiinxBootMenu() {
             }
         }
 
-        draw_start_menu(screen.data(), art, selected, settings, note, noteColor);
+        draw_start_menu(screen.data(), art, selected, settings, popup, note, noteColor);
         u32 stride = 0;
         uint8_t* out = static_cast<uint8_t*>(framebufferBegin(&fb, &stride));
         for (int y = 0; y < kScreenH; ++y) {

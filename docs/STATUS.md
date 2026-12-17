@@ -1224,3 +1224,16 @@ Build 46 (v0.1.1 diganti lagi): seluruh shard kode game dikompilasi `-O3` (sebel
 menghasilkan kode identik), termasuk dynamic resolution build 45 (bereaksi pada 5 ms, langsung 75% di atas 10 ms, tahan
 20 s). NRO 158 MB (+3,6 MB). Belum diukur di konsol. Kembali ke O2: `WIINX_SHARD_FLAGS`. Kresek hanya muncul saat lag
 (menurut pemain): sumbernya thread game yang terlambat.
+
+## Build 47 = v0.2.0: dua versi game, menu baru
+
+- Start game -> popup Original (`disc/`) / Indonesia (`disc2/`). Satu NRO: kait
+  `WiinxDiscDirName` (runtime_config.h) dan `WiinxAfterDataSections`
+  (system_bridge.cpp), di `native/basara2_version.cpp`. Versi tanpa folder
+  lengkap (boot.bin RBSJ08, fst.bin, linkData.afs, kode main.dol cocok) abu-abu.
+  Pilihan terakhir di `port_settings.ini` (`game_version`). Save: folder NAND
+  sama untuk keduanya.
+- Menu utama dari desain pemain: `tools/make-menu-art.ps1` menghapus teks/tombol
+  dari gambar desain, membuat sprite kuas, kartu popup dan font Ink Free;
+  ditanam ke NRO (`basara2_menuart.cpp`, .incbin). `main-menu.rgba` tidak dipakai lagi.
+- Belum diuji di konsol.

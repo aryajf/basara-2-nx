@@ -63,3 +63,8 @@ switch/basara2-nx/cacert.pem
 
 # Dolphin texture packs for testing (game-derived pictures)
 textures/
+
+# Desain menu v0.2.0 (gambar berisi karakter/logo Capcom) dan aset yang dibuat darinya
+main-menu*
+menu-popup.*
+switch/basara2-nx/native/basara2_menu_art.bin

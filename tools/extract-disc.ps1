@@ -13,6 +13,8 @@ Ruang kosong yang dibutuhkan: sekitar 4,1 GB untuk folder disc.
 param(
     [Parameter(Mandatory = $true)][string]$Iso,
     [Parameter(Mandatory = $true)][string]$Out,
+    # disc2 untuk versi terjemahan (Indonesia) yang dipilih di menu awal
+    [string]$Name = 'disc',
     [switch]$SkipVerify
 )
 $ErrorActionPreference = 'Stop'
@@ -48,7 +50,7 @@ if (-not $SkipVerify) {
     # Dump yang di-scrub (area kosong berisi nol) punya hash lain tapi tetap utuh.
 }
 
-$disc = Join-Path $Out 'disc'
+$disc = Join-Path $Out $Name
 if (Test-Path (Join-Path $disc 'sys\main.dol')) {
     Write-Host "== disc sudah diekstrak: $disc"
 } else {

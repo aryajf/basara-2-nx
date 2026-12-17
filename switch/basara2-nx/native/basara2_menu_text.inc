@@ -221,6 +221,13 @@ enum TextId : int {
     T_ConfirmImport,
     T_Imported,
     T_Stretched,
+    T_PickVersion,
+    T_VerOriginal,
+    T_VerIndonesia,
+    T_PopupCancel,
+    T_NoGame,
+    T_HintSelect,
+    T_HintTouch,
     T_Count
 };
 
@@ -496,7 +503,7 @@ constexpr TextRow kTextRows[] = {
     {T_Upscale, {"Upscale", "Upscale", "アップスケール", "Апскейл"}},
     {T_UpscaleDesc0, {"Draws the game smaller and enlarges it: FSR 1 keeps edges sharp.", "Game digambar lebih kecil lalu diperbesar: FSR 1 menjaga tepi tetap tajam.", "小さく描画して拡大します: FSR 1は輪郭を鮮明に保ちます。", "Рисует меньше и увеличивает: FSR 1 сохраняет чёткость краёв."}},
     {T_UpscaleDesc1, {"Quality and Bilinear: 2/3 size; Performance: 1/2 size.", "Quality dan Bilinear: 2/3 ukuran; Performance: 1/2 ukuran.", "Quality・Bilinear: 2/3サイズ、Performance: 1/2サイズ。", "Quality и Bilinear: 2/3 размера; Performance: 1/2."}},
-    {T_PortBy, {"Port by Javscode   v", "Port by Javscode   v", "Port by Javscode   v", "Port by Javscode   v"}},
+    {T_PortBy, {"Port by javscode  v", "Port by javscode  v", "Port by javscode  v", "Port by javscode  v"}},
     {T_RenderThreads, {"Render threads", "Thread render", "描画スレッド", "Потоки рендера"}},
     {T_RenderThreadsOne, {"1 thread", "1 thread", "1スレッド", "1 поток"}},
     {T_RenderThreadsTwo, {"2 threads", "2 thread", "2スレッド", "2 потока"}},
@@ -522,6 +529,13 @@ constexpr TextRow kTextRows[] = {
     {T_ConfirmImport, {"Press A again to replace the save", "Tekan A lagi untuk mengganti save", "もう一度Aでセーブを置き換えます", "Нажмите A ещё раз, чтобы заменить"}},
     {T_Imported, {"Imported %d files (old save: before_import)", "%d file diimport (save lama: before_import)", "%d個読み込みました（旧: before_import）", "Импортировано: %d (старое: before_import)"}},
     {T_Stretched, {"Stretched", "Ditarik", "引き伸ばし", "Растянуть"}},
+    {T_PickVersion, {"Choose the game version:", "Pilih versi game:", "ゲームのバージョンを選択:", "Выберите версию игры:"}},
+    {T_VerOriginal, {"Original", "Original", "オリジナル", "Оригинал"}},
+    {T_VerIndonesia, {"Indonesia", "Indonesia", "インドネシア語", "Индонезийская"}},
+    {T_PopupCancel, {"Cancel", "Batal", "キャンセル", "Отмена"}},
+    {T_NoGame, {"You do not have this game.", "Kamu tidak memiliki gamenya.", "このゲームがありません。", "У вас нет этой игры."}},
+    {T_HintSelect, {"Select", "Pilih", "選択", "Выбор"}},
+    {T_HintTouch, {", or touch the screen.", ", atau sentuh layar.", "、またはタッチ。", ", или коснитесь экрана."}},
 };
 
 constexpr bool TextRowsInOrder() {
