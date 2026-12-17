@@ -1225,7 +1225,7 @@ menghasilkan kode identik), termasuk dynamic resolution build 45 (bereaksi pada 
 20 s). NRO 158 MB (+3,6 MB). Belum diukur di konsol. Kembali ke O2: `WIINX_SHARD_FLAGS`. Kresek hanya muncul saat lag
 (menurut pemain): sumbernya thread game yang terlambat.
 
-## Build 47 = v0.2.0: dua versi game, menu baru
+## Build 48 = v0.2.0: dua versi game, menu baru
 
 - Start game -> popup Original (`disc/`) / Indonesia (`disc2/`). Satu NRO: kait
   `WiinxDiscDirName` (runtime_config.h) dan `WiinxAfterDataSections`
