@@ -1237,3 +1237,19 @@ menghasilkan kode identik), termasuk dynamic resolution build 45 (bereaksi pada 
   dari gambar desain, membuat sprite kuas, kartu popup dan font Ink Free;
   ditanam ke NRO (`basara2_menuart.cpp`, .incbin). `main-menu.rgba` tidak dipakai lagi.
 - Belum diuji di konsol.
+
+## Build 49 = v0.2.1: rilis ulang bersih, eksperimen PGO dibatalkan
+
+- Build 49 awalnya dicoba sebagai build PGO recording (`WIINX_PGO=generate`,
+  `-fprofile-generate=/switch/basara2-nx/pgo`). NRO instrumentasi force close di
+  konsol: pertama `Undefined System Call` SVC 0x7e dari `__gcov_exit` di exit,
+  lalu `Data Abort` saat init dari profiler gcov yang ikut ter-instrumentasi.
+  Rekaman `.gcda` memang terkumpul (184 file di `sdmc:/switch/basara2-nx/pgo/`),
+  tetapi build `WIINX_PGO=use` gagal ("corrupted profile info", profil tidak
+  cocok dengan kode yang sudah diubah), jadi tidak ada NRO PGO yang valid.
+- Eksperimen PGO dibatalkan total: perubahan dikembalikan ke `cd47716` (v0.2.0),
+  `native/basara2_pgo.cpp` dan patch 0006 dihapus, config build WSL tanpa PGO.
+  NRO dibangun ulang bersih dari kode v0.2.0. Versi dinaikkan ke 0.2.1 supaya
+  updater di menu awal menarik NRO ini menggantikan build PGO yang force close.
+- NRO: SHA-256 `add8a253352aa9bb5a610e176d74fdd3c13704f777b0dac96040ebd78b266861`,
+  165.403.304 B. Belum diuji di konsol setelah rilis.
