@@ -281,7 +281,7 @@ index deba42a..b7b7485 100644
 +
  }  // namespace wiinx::gx
 diff --git a/src/app/main.cpp b/src/app/main.cpp
-index 0ee4922..f3a4b78 100644
+index 0ee4922..db9f21f 100644
 --- a/src/app/main.cpp
 +++ b/src/app/main.cpp
 @@ -882,6 +882,13 @@ void WriteCrashArtifacts(std::string_view reason, std::string_view extraDetails,
@@ -569,7 +569,41 @@ index 0ee4922..f3a4b78 100644
              // (off unless profiling: each sample pauses the game thread, a
              // thousand times a second - kPcSampler)
              const bool wasLive = pcSamplerLive;
-@@ -2289,6 +2441,10 @@ void StartSwitchHeartbeat() {
+@@ -2162,6 +2314,33 @@ void SwitchWatchdogMain(void*) {
+             SwitchDumpTraceRing();
+             RuntimeCrash::WriteCrashArtifacts("noframes", "no frame drawn for eight seconds", nullptr);
+         }
++        // And where the game, render and draw pipe threads are while no frame
++        // comes (their pc, lr and six return addresses, module offsets: read
++        // with tools/analysis/pcprof.py's symbols), every five seconds, to the
++        // log that is kept - a freeze left only the guest's scheduler state
++        // before, which says the game waits and not for what.
++        static uint32_t frozenStackLogs = 0;
++        if (g_gxFrameCount > 0 && gxFrozenSeconds >= 8 && ((gxFrozenSeconds - 8) % 5) == 0 && frozenStackLogs < 6) {
++            ++frozenStackLogs;
++            const Handle threads[3] = {g_switchMainThreadHandle,
++                                       static_cast<Handle>(g_gxDecodeThreadHandle.load(std::memory_order_relaxed)),
++                                       static_cast<Handle>(g_gxPipeThreadHandle.load(std::memory_order_relaxed))};
++            static const char* const names[3] = {"game", "render", "pipe"};
++            for (int i = 0; i < 3; ++i) {
++                PcStackSample(i, threads[i]);
++                if (!g_pcStackValid[i]) {
++                    continue;
++                }
++                const uint32_t* w = g_pcStacks[i];
++                char stack[256];
++                const int n = std::snprintf(stack, sizeof(stack),
++                                            "[wd] frozen %us, %s thread: pc +0x%x lr +0x%x frames +0x%x +0x%x +0x%x +0x%x +0x%x +0x%x",
++                                            gxFrozenSeconds, names[i], w[2], w[3], w[4], w[5], w[6], w[7], w[8], w[9]);
++                if (n > 0) {
++                    SwitchDurableLog(std::string_view(stack, static_cast<size_t>(n)));
++                }
++            }
++        }
+         const long long ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                  std::chrono::steady_clock::now() - g_switchBootStart)
+                                  .count();
+@@ -2289,6 +2468,10 @@ void StartSwitchHeartbeat() {
  
  #if defined(__SWITCH__)
  extern "C" void WiinxEarlyHeapCheck(const char* stage) __attribute__((weak));
@@ -580,7 +614,7 @@ index 0ee4922..f3a4b78 100644
  #endif
  
  int RuntimeMain(int argc, char** argv) {
-@@ -2321,6 +2477,10 @@ int RuntimeMain(int argc, char** argv) {
+@@ -2321,6 +2504,10 @@ int RuntimeMain(int argc, char** argv) {
      }
      SwitchNetLogInit();
      StartSwitchWatchdog();
@@ -2263,6 +2297,34 @@ index 61e47aa..eeab363 100644
  // A frame presented: the GX caches age, and what has gone unused is freed.
  void gx_frame_done();
  // The next draw binds everything again, whatever changed: a new frame (its
+diff --git a/src/platform/gpu/dk_device_switch.cpp b/src/platform/gpu/dk_device_switch.cpp
+index 30b6031..bc6c47b 100644
+--- a/src/platform/gpu/dk_device_switch.cpp
++++ b/src/platform/gpu/dk_device_switch.cpp
+@@ -218,7 +218,22 @@ void frame_end() {
+   g.fence_pending[g.frame] = true;
+   g.frame = (g.frame + 1) % kFrames;
+   if (g.fence_pending[g.frame]) {
+-    dkFenceWait(&g.fences[g.frame], -1);
++    // Not for ever: a GPU that stops answering froze a game for good, its
++    // render thread asleep here and no word of why (a player's other Switch,
++    // 15 minutes in: the GPU's time at a frame's end went from 14 to 60 ms a
++    // frame, then no frame at all). Waited for in two-second turns, each one
++    // said, with whether the queue is in an error state - a GPU fault, which
++    // never signals the fence: that one ends the game at once, with its log
++    // kept, instead of a frozen screen that has to be closed by hand.
++    uint32_t waited = 0;
++    while (dkFenceWait(&g.fences[g.frame], 2000000000ll) == DkResult_Timeout) {
++      waited += 2;
++      const bool broken = dkQueueIsInErrorState(g.queue);
++      log("the GPU has not finished a frame in %u s (queue in error state: %s)", waited, broken ? "yes" : "no");
++      if (broken) {
++        fatal("the GPU queue is in an error state (a GPU fault): the game cannot go on");
++      }
++    }
+     g.fence_pending[g.frame] = false;
+   }
+   release_retired(g.frame);  // that frame's work is done: what it used can go
 diff --git a/src/platform/gpu/dk_gx_renderer_switch.cpp b/src/platform/gpu/dk_gx_renderer_switch.cpp
 index 2a8d22c..62ab5c3 100644
 --- a/src/platform/gpu/dk_gx_renderer_switch.cpp

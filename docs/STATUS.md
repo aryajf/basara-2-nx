@@ -1326,3 +1326,13 @@ Build 55 (v0.2.3, versi 0.2.3 di nro.ini):
 - Record stream display list dibaca di tempat (`DeferredDraw::external`, `CommandProcessor::InDisplayList`/`Renderer::inList`),
   tanpa salinan ke arena; plan per draw dibandingkan lewat `CommandProcessor::LayoutEpoch` (bukan memcmp 270 B).
 Belum diuji di konsol.
+
+## Switch lain (log Dec 20, build lama) dan build 56 (v0.2.3 diganti lagi)
+
+Switch lain: beku total di frame 36904 (~900 s). Sebelum itu waktu GPU di akhir frame naik 211 -> 863 ms per 60 frame dan
+game menunggu frame sebelumnya 432 ms; tidak ada pesan deko3d. Scheduler guest berhenti berpindah (ring terakhir di 907 s):
+thread game terblokir di host menunggu thread render, yang menunggu `dkFenceWait(-1)` di `frame_end`. Dugaan: GPU berhenti
+menjawab (fault / habis memori GPU). Build di sana lebih lama dari v0.2.x (updater gagal SSL), belum terbukti terjadi di 0.2.3.
+Build 56: `frame_end` menunggu fence 2 detik per giliran, mencatat "the GPU has not finished a frame in N s (queue in error
+state: ...)" dan `fatal` bila `dkQueueIsInErrorState` (game berhenti dengan log utuh, bukan beku); watchdog mencatat stack
+thread game/render/pipe tiap 5 detik setelah 8 detik tanpa frame (`[wd] frozen Ns, <thread> thread: pc ... lr ... frames ...`).
