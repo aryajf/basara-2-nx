@@ -1347,3 +1347,10 @@ di `basara2_skinning.cpp` (jendela sumber/tujuan di-resolve sekali per rentang d
 Perkiraan hemat 3-4% thread game. Belum diuji di konsol.
 
 Build 58 (v0.2.3): dynamic resolution 100/90/80/70% (lantai 70% atas permintaan pemain; heavy wait > 10 ms ke 80% dulu, 70% bila 80% masih menunggu).
+
+## Run 47 (1581/460 MHz) dan build 59 (v0.2.3 diganti lagi)
+
+Run 47: dengan FPS cap 30 satu jendela 60 frame = 1,57 s dengan 30 frame tidak digambar: game sendiri 38 fps, layar 19 fps
+("belasan"). Thread game tidur 3% (~97% sibuk) = pembatas bahkan di 1581 MHz; profil datar (skinning 5%, write_word 2,3%,
+reverb 1,5-3%, SDK GX ~8% tersebar). Build 59: mode 2 (cap 30) hanya melewati frame bila game lebih cepat dari ~52 fps
+(`kCapSkipBelowUs` 19 ms antar akhir frame) atau render berat; game yang tak sampai 60 ditampilkan apa adanya. Belum diuji.
