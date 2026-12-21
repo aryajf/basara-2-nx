@@ -1345,3 +1345,5 @@ Dugaan `MEM::AllocFromExpHeapEx` (atribusi guest 7,7%) salah: tidak tampak di pr
 Build 57: `gx_native::write_word` (kata FIFO 1/2/4 byte tanpa array perantara, `gx_stubs.cpp`); `RunVertices`/`RunLength`
 di `basara2_skinning.cpp` (jendela sumber/tujuan di-resolve sekali per rentang dalam satu halaman 1 MiB, CR0 sekali di akhir).
 Perkiraan hemat 3-4% thread game. Belum diuji di konsol.
+
+Build 58 (v0.2.3): dynamic resolution 100/90/80/70% (lantai 70% atas permintaan pemain; heavy wait > 10 ms ke 80% dulu, 70% bila 80% masih menunggu).
