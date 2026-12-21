@@ -1281,3 +1281,16 @@ Build 50 (v0.2.2):
   membuat Kenshin terang.
 - R1 mengambil sampai 8 paket per kunci (sebelumnya dua kunci per paket).
 - Dynamic resolution: langkah 100/85/75/65; di atas 10 ms langsung 75%, 65% hanya jika 75% masih menunggu.
+
+## Run 42 (build 51) dan build 52 (v0.2.2, NRO diganti lagi)
+
+Run 42 (CPU 1581 MHz, GPU 460 MHz): log `gx-glow` membuktikan lapisan glow = penyebab terang (675 draw aditif + 120 veil
+per 60 frame); dengan Glow Off peta Kenshin normal (kata pemain). Langkah dynamic resolution 65% bikin blur. Perf: rata-rata
+52 fps, pertarungan ramai R1 ~90% sibuk (lists 650-720 ms, texture copies 180 ms per 60 frame), R2 ~45%.
+Build 51: `kMaxRows` 20 -> 32 (tab GRAPHIC 19+ baris meluap, menu force close).
+Build 52:
+- Glow bawaan Off; dynamic resolution 100/90/85 (tanpa 65%).
+- Konversi vertex ditunda ke thread pipe (R2): `DeferredDraw` (plan + FusedSource + salinan record stream di arena),
+  `convert_deferred` di `pipe_loop`. `WiinxGxRenderReached` kini menunggu pipe selesai (`g_packetJobs`, `g_pipe.committed/
+  completed`), `wait_idle` meminta R1 mengirim batch yang ditahan (`g_flushWanted`, `g_pendingBatch`). File
+  `sdmc:/switch/basara2-nx/no_defer.txt` mematikan penundaan. Belum diuji di konsol.
