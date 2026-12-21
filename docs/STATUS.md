@@ -1384,3 +1384,11 @@ Atas permintaan pemain: rilis v0.2.3 lama (build 55-61) dihapus dan kode dikemba
 ditambah hanya menu GAME "Save memory dump (debug)" (`WiinxWriteMemoryDump`, riset lock-on musuh). Perubahan yang dibuang
 (frameskip Auto/FPS cap yang diperbaiki, diagnostik freeze, resolusi 80%, FIFO/skinning, bacaan disk, DVD async) ada di riwayat git
 sebelum commit "v0.2.3: ..." dan di WSL ~/nx/backup_v023. NRO: SHA-256 4f2663bc...7960. Belum diuji.
+
+## Build 63 (v0.2.3, NRO diganti): dump memori ke folder tetap
+
+Dump 1/2 (arena, build 62): `crash_noframes.txt` hanya akibat penulisan 150 MB tanpa frame (watchdog); folder `logs/base_*` dibersihkan
+saat game dijalankan lagi sehingga MEM2 tak sempat disalin. Analisis MEM1: kelompok 768 B (0x804D2458, 185 objek) = aktor panggung
+(148/154 diam; 6 bergerak bersamaan); 2176 B x21 (0x804BC204) kandidat aktor karakter, posisi belum ketemu; teks nama (Petarung,
+Kapten, Perwira) tidak di MEM1 (ada di MEM2). Build 63: dump ke `sdmc:/switch/basara2-nx/dumps/dump_<detik>_<n>.{txt,bin,bin.mem2}`,
+watchdog `noframes`/`stuck` ditangguhkan selama dump (`g_memoryDumpUntilTick`). Rencana: cari penunjuk ke teks nama di MEM2.
