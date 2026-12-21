@@ -1303,3 +1303,14 @@ memindahkan leher botol ke R2. Profil otomatis merekam film (tidak ada profil pe
 Build 53 (translate dan build bersih): runtime -O3 (`cmake/game/CMakeLists.txt`, sebelumnya -O2), `dk::draw_filled`
 + `fill_vertices`: R2 mengonversi 96 vertex sekali jalan ke buffer kecil (L1) lalu menyalinnya ke staging GPU, tanpa
 buffer batch besar di antaranya. Belum diuji di konsol.
+
+## Run 44 (build 53) dan build 54 (v0.2.2, NRO diganti lagi)
+
+Run 44 (profil pertarungan, `pcprof.py --stacks`): thread game tidur 14-30% (bukan pembatas). R1 membuang ~17% sampel di
+`efb_copy -> create_texture -> dkMemBlockCreate -> nvMapCreate` dan `release_retired -> dkMemBlockDestroy -> UnmapBuffer`:
+game menyalin dua ukuran ke satu alamat per frame (glow 224x196 lalu lebih kecil) dan cache salinan satu-per-alamat membuang
+dan membuat ulang tekstur tiap salinan. R1 juga menunggu slot pipe 300 ms per 60 frame; R2 memindahkan 128 B/vertex ke
+memori staging tak ter-cache (ConvertVerticesFused 11-13%, memmove 10-12% dari R2).
+Build 54: `g_efbCopies` berkunci (alamat, lebar, tinggi) (`copy_key`), `kPipeJobs` 16. Hanya runtime yang dikompilasi ulang
+(translate tidak berubah). Belum diuji di konsol. Belum dikerjakan: format vertex yang lebih kecil, salinan EFB sebagai
+job di R2 (R1 tidak lagi `pipe_drain` di tiap salinan).

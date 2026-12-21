@@ -2255,7 +2255,7 @@ index 61e47aa..eeab363 100644
  void gx_frame_done();
  // The next draw binds everything again, whatever changed: a new frame (its
 diff --git a/src/platform/gpu/dk_gx_renderer_switch.cpp b/src/platform/gpu/dk_gx_renderer_switch.cpp
-index 2a8d22c..f371f91 100644
+index 2a8d22c..62ab5c3 100644
 --- a/src/platform/gpu/dk_gx_renderer_switch.cpp
 +++ b/src/platform/gpu/dk_gx_renderer_switch.cpp
 @@ -9,8 +9,18 @@
@@ -2385,7 +2385,24 @@ index 2a8d22c..f371f91 100644
    }
    return slot.get();
  }
-@@ -284,7 +321,113 @@ void texture_failed(const char* why, const TexMap& map, uint32_t a, uint32_t b)
+@@ -254,7 +291,15 @@ struct EfbCopy {
+   uint32_t lastUsed = 0;
+   uint32_t checkedFrame = ~0u;
+ };
+-std::unordered_map<uint32_t, std::unique_ptr<EfbCopy>> g_efbCopies;
++// One copy per address AND size: a game that copies two sizes to one address
++// in a frame (Basara 2 Heroes' glow and its blur: 224x196, then smaller) had its
++// texture destroyed and made again at every copy - a GPU memory block made and
++// freed through the driver twice a copy, 16-19% of the render thread in a
++// battle (testing run 44).
++uint64_t copy_key(uint32_t address, uint32_t width, uint32_t height) {
++  return static_cast<uint64_t>(address) << 32 | (width & 0xFFFFu) << 16 | (height & 0xFFFFu);
++}
++std::unordered_map<uint64_t, std::unique_ptr<EfbCopy>> g_efbCopies;
+ 
+ uint64_t ram_hash(const CommandProcessor::Memory& memory, uint32_t address, uint32_t width, uint32_t height) {
+   const uint32_t bytes = width * height * 2;
+@@ -284,11 +329,117 @@ void texture_failed(const char* why, const TexMap& map, uint32_t a, uint32_t b)
        static_cast<uint32_t>(map.tlutTmem), static_cast<uint32_t>(map.tlutFormat), a, b);
  }
  
@@ -2406,9 +2423,10 @@ index 2a8d22c..f371f91 100644
 +TextureView* texture_for_uncached(const State& state, const TexMap& map, const CommandProcessor::Memory& memory);
 +
  TextureView* texture_for(const State& state, const TexMap& map, const CommandProcessor::Memory& memory) {
-+  if (!memory || map.address == 0) {
-+    return nullptr;
-+  }
+   if (!memory || map.address == 0) {
+     return nullptr;
+   }
+-  if (const auto copy = g_efbCopies.find(map.address); copy != g_efbCopies.end()) {
 +  const uint32_t shape = static_cast<uint32_t>(map.width) | static_cast<uint32_t>(map.height) << 16;
 +  const uint32_t format = static_cast<uint32_t>(map.format) | static_cast<uint32_t>(map.mips) << 8 |
 +                          static_cast<uint32_t>(map.tlutFormat) << 16;
@@ -2425,7 +2443,7 @@ index 2a8d22c..f371f91 100644
 +  }
 +  TextureView* view = texture_for_uncached(state, map, memory);
 +  // (an EFB copy's view is the copy's own to keep: not remembered here)
-+  if (view && g_efbCopies.find(map.address) == g_efbCopies.end()) {
++  if (view && g_efbCopies.find(copy_key(map.address, map.width, map.height)) == g_efbCopies.end()) {
 +    memo = TexMemo{map.address, shape, format, map.tlutTmem, load.address, load.entries,
 +                   g_frame,     invalidation, g_texEpoch, view};
 +  }
@@ -2496,10 +2514,14 @@ index 2a8d22c..f371f91 100644
 +}
 +
 +TextureView* texture_for_uncached(const State& state, const TexMap& map, const CommandProcessor::Memory& memory) {
-   if (!memory || map.address == 0) {
-     return nullptr;
-   }
-@@ -345,6 +488,17 @@ TextureView* texture_for(const State& state, const TexMap& map, const CommandPro
++  if (!memory || map.address == 0) {
++    return nullptr;
++  }
++  if (const auto copy = g_efbCopies.find(copy_key(map.address, map.width, map.height)); copy != g_efbCopies.end()) {
+     EfbCopy& c = *copy->second;
+     if (c.width == map.width && c.height == map.height &&
+         (c.checkedFrame == g_frame || c.ram == ram_hash(memory, map.address, c.width, c.height))) {
+@@ -345,6 +496,17 @@ TextureView* texture_for(const State& state, const TexMap& map, const CommandPro
    const uint32_t invalidation = state.TexInvalidations();
    if (slot && slot->checkedFrame == g_frame && slot->checkedInvalidation == invalidation) {
      slot->lastUsed = g_frame;
@@ -2517,7 +2539,7 @@ index 2a8d22c..f371f91 100644
      return &slot->view;
    }
    uint64_t contents = sample_hash(data, size);
-@@ -353,19 +507,27 @@ TextureView* texture_for(const State& state, const TexMap& map, const CommandPro
+@@ -353,19 +515,27 @@ TextureView* texture_for(const State& state, const TexMap& map, const CommandPro
      contents = mix(contents, sample_hash(tlut, load.entries * 2));
    }
    const auto whole = [&] {
@@ -2546,7 +2568,7 @@ index 2a8d22c..f371f91 100644
      return &slot->view;
    }
    if (full == 0) {
-@@ -412,7 +574,16 @@ TextureView* texture_for(const State& state, const TexMap& map, const CommandPro
+@@ -412,7 +582,16 @@ TextureView* texture_for(const State& state, const TexMap& map, const CommandPro
    slot->contents = contents;
    slot->full = full;
    slot->checkedInvalidation = invalidation;
@@ -2564,7 +2586,7 @@ index 2a8d22c..f371f91 100644
    return &slot->view;
  }
  
-@@ -437,8 +608,20 @@ TextureView* placeholder() {
+@@ -437,8 +616,20 @@ TextureView* placeholder() {
  // what bind_textures last bound at each map (the dirty audit compares)
  TexMap g_boundMaps[8];
  
@@ -2585,19 +2607,20 @@ index 2a8d22c..f371f91 100644
    DkCmdBuf cmd = commands();
    bind_descriptor_sets();
    // the TEV stages' maps, then the indirect stages' (tev.hpp binds map m at m)
-@@ -464,6 +647,11 @@ void bind_textures(const State& state, const TevConfig& tev, const CommandProces
+@@ -464,6 +655,12 @@ void bind_textures(const State& state, const TevConfig& tev, const CommandProces
      const TexMap map = state.Texture(texMap);
      g_boundMaps[texMap] = map;
      TextureView* view = texture_for(state, map, memory);
 +    if (view) {
-+      if (const auto copy = g_efbCopies.find(map.address); copy != g_efbCopies.end() && view == &copy->second->view) {
++      if (const auto copy = g_efbCopies.find(copy_key(map.address, map.width, map.height));
++          copy != g_efbCopies.end() && view == &copy->second->view) {
 +        g_boundCopy = true;
 +      }
 +    }
      if (!view) {
        // Not readable (an unknown format, an address outside memory, a palette
        // not loaded): a white texel rather than whatever the binding last held
-@@ -496,9 +684,22 @@ void probe_finish();  // (the probe, below)
+@@ -496,9 +693,22 @@ void probe_finish();  // (the probe, below)
  void gx_frame_done() {
    probe_finish();
    ++g_frame;
@@ -2620,15 +2643,26 @@ index 2a8d22c..f371f91 100644
    for (auto it = g_textures.begin(); it != g_textures.end();) {
      if (g_frame - it->second->lastUsed > kEvictAge) {
        destroy(it->second->view);
-@@ -632,6 +833,7 @@ void efb_copy(uint32_t address, uint32_t width, uint32_t height, const Texture&
+@@ -632,7 +842,8 @@ void efb_copy(uint32_t address, uint32_t width, uint32_t height, const Texture&
    if (address == 0 || width == 0 || height == 0 || source.width == 0 || source.height == 0) {
      return;
    }
+-  auto& slot = g_efbCopies[address];
 +  ++g_texEpoch;  // (a texture drawn from this address earlier in the frame is not what is there now)
-   auto& slot = g_efbCopies[address];
++  auto& slot = g_efbCopies[copy_key(address, width, height)];
    if (!slot || slot->width != width || slot->height != height) {
      if (slot) {
-@@ -713,6 +915,337 @@ void efb_copy(uint32_t address, uint32_t width, uint32_t height, const Texture&
+       destroy(slot->view);
+@@ -642,7 +853,7 @@ void efb_copy(uint32_t address, uint32_t width, uint32_t height, const Texture&
+     }
+     slot->texture = create_texture(DkImageFormat_RGBA8_Unorm, width, height, 1, 1, 1, TextureRender);
+     if (!slot->texture.block) {
+-      g_efbCopies.erase(address);
++      g_efbCopies.erase(copy_key(address, width, height));
+       return;
+     }
+     slot->view = make_view(slot->texture);
+@@ -713,6 +924,337 @@ void efb_copy(uint32_t address, uint32_t width, uint32_t height, const Texture&
    slot->ram = ram_hash(memory, address, width, height);
  }
  
@@ -2966,7 +3000,7 @@ index 2a8d22c..f371f91 100644
  void shutdown_gx() {
    for (auto& [key, cached] : g_textures) {
      destroy(cached->view);
-@@ -1150,6 +1683,32 @@ bool draw_staged(const State& state, DkPrimitive primitive, Allocation vertices,
+@@ -1150,6 +1692,32 @@ bool draw_staged(const State& state, DkPrimitive primitive, Allocation vertices,
        dkCmdBufSetLineWidth(cmd, std::max(1.0f, static_cast<float>(lpsize & 0xFF) / 6.0f * scale));
      }
    }
@@ -2999,7 +3033,7 @@ index 2a8d22c..f371f91 100644
    if (indexCount != 0) {
      // (captured and replayed like the vertex buffer's bind: our own words)
      uint32_t idxWords[16];
-@@ -1334,9 +1893,11 @@ bool draw_gx(const State& state, const Draw& draw, uint32_t width, uint32_t heig
+@@ -1334,9 +1902,11 @@ bool draw_gx(const State& state, const Draw& draw, uint32_t width, uint32_t heig
    // the vertices, converted where the GPU reads them
    const uint32_t vertexBytes = static_cast<uint32_t>(draw.count * kVertexFloats * sizeof(float));
    Allocation vertices = stage(vertexBytes, 16);
@@ -3013,7 +3047,7 @@ index 2a8d22c..f371f91 100644
      return false;
    }
    if (probing()) {
-@@ -1345,6 +1906,33 @@ bool draw_gx(const State& state, const Draw& draw, uint32_t width, uint32_t heig
+@@ -1345,6 +1915,33 @@ bool draw_gx(const State& state, const Draw& draw, uint32_t width, uint32_t heig
    return draw_staged(state, primitive, vertices, draw.count, width, height, memory, draw);
  }
  
@@ -3048,7 +3082,7 @@ index 2a8d22c..f371f91 100644
                      uint32_t height, const CommandProcessor::Memory& memory, const uint32_t* indices,
                      uint32_t indexCount) {
 diff --git a/src/platform/gpu/gx_native_switch.cpp b/src/platform/gpu/gx_native_switch.cpp
-index 7d88ab2..d900b5f 100644
+index 7d88ab2..af9faa7 100644
 --- a/src/platform/gpu/gx_native_switch.cpp
 +++ b/src/platform/gpu/gx_native_switch.cpp
 @@ -12,6 +12,7 @@
@@ -3230,7 +3264,7 @@ index 7d88ab2..d900b5f 100644
 +  uint32_t count = 0, width = 0, height = 0;
 +  uint8_t primitive = 0;
 +};
-+constexpr uint32_t kPipeJobs = 8;
++constexpr uint32_t kPipeJobs = 16;  // (8 before build 54: the parser waited for a free slot 300 ms per 60 frames)
 +struct DrawPipe {
 +  std::mutex lock;
 +  std::condition_variable wake, room, idle;
