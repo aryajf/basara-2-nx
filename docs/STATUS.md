@@ -1314,3 +1314,15 @@ memori staging tak ter-cache (ConvertVerticesFused 11-13%, memmove 10-12% dari R
 Build 54: `g_efbCopies` berkunci (alamat, lebar, tinggi) (`copy_key`), `kPipeJobs` 16. Hanya runtime yang dikompilasi ulang
 (translate tidak berubah). Belum diuji di konsol. Belum dikerjakan: format vertex yang lebih kecil, salinan EFB sebagai
 job di R2 (R1 tidak lagi `pipe_drain` di tiap salinan).
+
+## Run 45 (build 54, clock stock) dan build 55 = v0.2.3
+
+Run 45 (stock): pertarungan ramai 27-28 ms per frame (~35 fps); game thread tidur hanya ~10%, R2 menggambar 1,1 s per 60 frame,
+R1 menunggu slot 350 ms. Frameskip Auto tidak pernah aktif sejak build 13 (`behind` mensyaratkan `gameWaiting != 0`, padahal game
+menunggu di breakpoint FIFO): 0 frame dilewati di semua log, game jalan slow motion saat render berat.
+Build 55 (v0.2.3, versi 0.2.3 di nro.ini):
+- Auto frameskip: frame dengan `frameBusy` > 25 ms (`kAutoSkipAboveUs`) membuat frame berikutnya tidak digambar (tidak dua kali berturut-turut);
+  16 ms tetap bila game memang menunggu. Overclock (frame ~20 ms) tidak terpengaruh.
+- Record stream display list dibaca di tempat (`DeferredDraw::external`, `CommandProcessor::InDisplayList`/`Renderer::inList`),
+  tanpa salinan ke arena; plan per draw dibandingkan lewat `CommandProcessor::LayoutEpoch` (bukan memcmp 270 B).
+Belum diuji di konsol.
