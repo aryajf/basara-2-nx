@@ -258,20 +258,63 @@ BASARA2_SKIN_INLINE Pair Mul(Pair a, Pair c) { return {a.p0 * c.p0, a.p1 * c.p1}
 // The kernels' state: what the assembly leaves in registers.
 struct Registers {
     uint32_t r3, r5, r7, r9, cr;
+    uint32_t cmpA, cmpB;  // the last vertex's compare (CR0 is set once, after the loop)
     Pair m[8];
     Pair f8, f9, f12, f13;
 };
+
+// How many of `left` vertices, `stride` bytes apart and each needing `window`
+// bytes, start at `addr` and stay inside its 1 MiB page: the span a window is
+// resolved for once (ResolveRangeHost is for a range inside one page).
+constexpr uint32_t kPageBytes = 1u << 20;
+BASARA2_SKIN_INLINE uint32_t RunLength(uint32_t addr, uint32_t stride, uint32_t window, uint32_t left) {
+    const uint32_t room = kPageBytes - (addr & (kPageBytes - 1));
+    if (room < window) {
+        return 0;
+    }
+    const uint32_t fit = (room - window) / stride + 1;
+    return left < fit ? left : fit;
+}
+
+// `count` vertices through `step(source, destination)` (host pointers into
+// windows, or null: the step then goes through Memory:: by address). The two
+// windows of a span are resolved once - twice a vertex before, a few hundred
+// instructions of the game thread's skinning each - and a span the host
+// cannot give (a page edge, an MMIO or EFB range) goes a vertex at a time as
+// it always did. `step` moves s.r3 and s.r5 on by a vertex.
+template <uint32_t SrcStride, uint32_t SrcWindow, uint32_t DstStride, uint32_t DstWindow, typename Step>
+BASARA2_SKIN_INLINE void RunVertices(Registers& s, uint32_t count, Step&& step) {
+    uint32_t left = count;
+    do {
+        const uint32_t n = std::min(RunLength(s.r3, SrcStride, SrcWindow, left), RunLength(s.r5, DstStride, DstWindow, left));
+        const uint8_t* source = nullptr;
+        uint8_t* destination = nullptr;
+        if (n != 0) {
+            source = ReadWindow(s.r3, (n - 1) * SrcStride + SrcWindow);
+            destination = WriteWindow(s.r5, (n - 1) * DstStride + DstWindow);
+        }
+        if (source != nullptr && destination != nullptr) {
+            for (uint32_t i = 0; i < n; ++i) {
+                step(source + i * SrcStride, destination + i * DstStride);
+            }
+            left -= n;
+        } else {
+            step(ReadWindow(s.r3, SrcWindow), WriteWindow(s.r5, DstWindow));
+            left -= 1;
+        }
+    } while (left != 0);
+}
 
 // 0x8016574C's loop. TM: the matrices' type (GQR0), TV: the vertices' (GQR6,
 // both directions).
 template <uint32_t TM, uint32_t TV>
 void NormalsLoop(Registers& s, uint32_t r4, uint32_t count, uint32_t xer, const Quant& matrixQ, const Quant& inQ,
                  const Quant& outQ) {
-    do {
+    RunVertices<8, 8, 6, 8>(s, count, [&](const uint8_t* vertex, uint8_t* out) {
         // (8 bytes: the index at 6, and the elements however wide)
-        const uint8_t* vertex = ReadWindow(s.r3, 8);
         s.r7 = vertex != nullptr ? Be16(vertex + 6) : Memory::Read16(s.r3 + 6);
-        SetCRResident(s.cr, xer, 0, s.r7, s.r9);
+        s.cmpA = s.r7;
+        s.cmpB = s.r9;
         if (s.r7 != s.r9) {
             s.r9 = s.r7;
             s.r7 = s.r7 * 48u + r4;
@@ -291,21 +334,21 @@ void NormalsLoop(Registers& s, uint32_t r4, uint32_t count, uint32_t xer, const 
         s.f13 = Madd(s.m[3], s.f8.p1, s.f13);
         s.f12 = Madd(s.m[4], s.f9.p0, s.f12);
         s.f13 = Madd(s.m[5], s.f9.p0, s.f13);
-        uint8_t* out = WriteWindow(s.r5, 8);
         PsqStore<TV>(outQ, out, s.r5, s.f12, false);
         PsqStore<TV>(outQ, Offset(out, 4), s.r5 + 4, s.f13, true);
         s.r3 += 8;
         s.r5 += 6;
-    } while (--count != 0);
+    });
+    SetCRResident(s.cr, xer, 0, s.cmpA, s.cmpB);
 }
 
 // 0x801657C4's loop: everything GQR0 (type T).
 template <uint32_t T>
 void PositionsLoop(Registers& s, uint32_t r4, uint32_t count, uint32_t xer, const Quant& inQ, const Quant& outQ) {
-    do {
-        const uint8_t* vertex = ReadWindow(s.r3, 16);
+    RunVertices<16, 16, 12, 12>(s, count, [&](const uint8_t* vertex, uint8_t* out) {
         s.r7 = vertex != nullptr ? Be32(vertex + 12) : Memory::Read32(s.r3 + 12);
-        SetCRResident(s.cr, xer, 0, s.r7, s.r9);
+        s.cmpA = s.r7;
+        s.cmpB = s.r9;
         if (s.r7 != s.r9) {
             s.r9 = s.r7;
             s.r7 = s.r7 * 48u + r4;
@@ -323,12 +366,12 @@ void PositionsLoop(Registers& s, uint32_t r4, uint32_t count, uint32_t xer, cons
         s.f13 = Madd(s.m[3], s.f8.p1, s.f13);
         s.f12 = Madd(s.m[4], s.f9.p0, s.f12);
         s.f13 = Madd(s.m[5], s.f9.p0, s.f13);
-        uint8_t* out = WriteWindow(s.r5, 12);
         PsqStore<T>(outQ, out, s.r5, s.f12, false);
         PsqStore<T>(outQ, Offset(out, 8), s.r5 + 8, s.f13, true);
         s.r3 += 16;
         s.r5 += 12;
-    } while (--count != 0);
+    });
+    SetCRResident(s.cr, xer, 0, s.cmpA, s.cmpB);
 }
 
 // The vertices' GQR type for a kernel: the same type both ways is the case

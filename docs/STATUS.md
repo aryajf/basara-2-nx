@@ -1336,3 +1336,12 @@ menjawab (fault / habis memori GPU). Build di sana lebih lama dari v0.2.x (updat
 Build 56: `frame_end` menunggu fence 2 detik per giliran, mencatat "the GPU has not finished a frame in N s (queue in error
 state: ...)" dan `fatal` bila `dkQueueIsInErrorState` (game berhenti dengan log utuh, bukan beku); watchdog mencatat stack
 thread game/render/pipe tiap 5 detik setelah 8 detik tanpa frame (`[wd] frozen Ns, <thread> thread: pc ... lr ... frames ...`).
+
+## Run 46 (stock) dan build 57 (v0.2.3 diganti lagi)
+
+Run 46 (stock 1020 MHz): frameskip Auto jalan (6-13 frame/60 tidak digambar). Thread game tidur 7-8% (~92% sibuk) = pembatas;
+R1 tidur 54%, R2 ~45%. Profil thread game datar (gx_native::write 4%, reverb AXFX 3%, skinning ~6%, puluhan fungsi 1-2%).
+Dugaan `MEM::AllocFromExpHeapEx` (atribusi guest 7,7%) salah: tidak tampak di profil host.
+Build 57: `gx_native::write_word` (kata FIFO 1/2/4 byte tanpa array perantara, `gx_stubs.cpp`); `RunVertices`/`RunLength`
+di `basara2_skinning.cpp` (jendela sumber/tujuan di-resolve sekali per rentang dalam satu halaman 1 MiB, CR0 sekali di akhir).
+Perkiraan hemat 3-4% thread game. Belum diuji di konsol.

@@ -3152,8 +3152,24 @@ index 2a8d22c..62ab5c3 100644
  bool draw_converted(const State& state, uint8_t gxPrimitive, const float* vertices, uint32_t count, uint32_t width,
                      uint32_t height, const CommandProcessor::Memory& memory, const uint32_t* indices,
                      uint32_t indexCount) {
+diff --git a/src/platform/gpu/gx_native.h b/src/platform/gpu/gx_native.h
+index a1e3e36..210a2e3 100644
+--- a/src/platform/gpu/gx_native.h
++++ b/src/platform/gpu/gx_native.h
+@@ -23,6 +23,11 @@ bool initialize();
+ // FIFO bytes in the order the game wrote them; a packet cut off at the end
+ // waits for the rest
+ void write(const uint8_t* data, size_t size);
++// One gather-pipe word of 1, 2 or 4 bytes (the low `size` bytes of `value`,
++// stored big-endian): write() without the array the caller built and the
++// switch on its size - 47,000 of them a frame in a battle (testing run 46: the
++// game thread's 4% in write() and as much again in its callers)
++void write_word(uint32_t value, uint32_t size);
+ // Everything written so far run: draws made, state current. Whatever reads
+ // the result calls it first - a copy, a display list, the frame's end, a draw
+ // sync; write() alone only buffers.
 diff --git a/src/platform/gpu/gx_native_switch.cpp b/src/platform/gpu/gx_native_switch.cpp
-index 7d88ab2..84e1c65 100644
+index 7d88ab2..5ca6764 100644
 --- a/src/platform/gpu/gx_native_switch.cpp
 +++ b/src/platform/gpu/gx_native_switch.cpp
 @@ -12,6 +12,7 @@
@@ -4340,7 +4356,7 @@ index 7d88ab2..84e1c65 100644
  }
  }  // namespace
  
-@@ -1285,8 +1931,24 @@ void write(const uint8_t* data, size_t size) {
+@@ -1285,8 +1931,52 @@ void write(const uint8_t* data, size_t size) {
    }
    g_timing.fifoBytes.store(g_timing.fifoBytes.load(std::memory_order_relaxed) + size, std::memory_order_relaxed);
    g_timing.fifoWrites.store(g_timing.fifoWrites.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
@@ -4364,10 +4380,38 @@ index 7d88ab2..84e1c65 100644
 +  }
 +  g_fifoStage.used += size;
 +  if (g_thread.pending.size() + g_fifoStage.used >= kRunBatch) {
++    push_bytes();
++  }
++}
++
++void write_word(uint32_t value, uint32_t size) {
++  if (!kThreaded) {
++    const uint8_t bytes[4] = {static_cast<uint8_t>(value >> 24), static_cast<uint8_t>(value >> 16),
++                              static_cast<uint8_t>(value >> 8), static_cast<uint8_t>(value)};
++    write_now(bytes + (4 - size), size);
++    return;
++  }
++  g_timing.fifoBytes.store(g_timing.fifoBytes.load(std::memory_order_relaxed) + size, std::memory_order_relaxed);
++  g_timing.fifoWrites.store(g_timing.fifoWrites.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
++  if (g_fifoStage.used + size > sizeof(g_fifoStage.bytes)) [[unlikely]] {
++    stage_flush();
++  }
++  uint8_t* out = g_fifoStage.bytes + g_fifoStage.used;
++  if (size == 4) {
++    const uint32_t be = __builtin_bswap32(value);
++    std::memcpy(out, &be, 4);
++  } else if (size == 2) {
++    const uint16_t be = __builtin_bswap16(static_cast<uint16_t>(value));
++    std::memcpy(out, &be, 2);
++  } else {
++    out[0] = static_cast<uint8_t>(value);
++  }
++  g_fifoStage.used += size;
++  if (g_thread.pending.size() + g_fifoStage.used >= kRunBatch) [[unlikely]] {
      push_bytes();
    }
  }
-@@ -1387,12 +2049,18 @@ void end_frame(uint32_t xfb) {
+@@ -1387,12 +2077,18 @@ void end_frame(uint32_t xfb) {
    p.kind = Packet::Kind::EndFrame;
    p.a = xfb;
    push(std::move(p));
@@ -4388,7 +4432,7 @@ index 7d88ab2..84e1c65 100644
    --g_thread.gameWaiting;
  }
  
-@@ -1400,8 +2068,10 @@ wiinx::gx::State& state() { return renderer().state; }
+@@ -1400,8 +2096,10 @@ wiinx::gx::State& state() { return renderer().state; }
  
  Counts take_counts() {
    Renderer& r = renderer();
@@ -4400,6 +4444,21 @@ index 7d88ab2..84e1c65 100644
    return c;
  }
  
+diff --git a/src/platform/gx/gx_stubs.cpp b/src/platform/gx/gx_stubs.cpp
+index fd15158..0450374 100644
+--- a/src/platform/gx/gx_stubs.cpp
++++ b/src/platform/gx/gx_stubs.cpp
+@@ -52,9 +52,7 @@ void NativeFifoWrite(uint32_t value, uint32_t size) {
+         WriteDisplayListData(value, size);
+         return;
+     }
+-    const uint8_t bytes[4] = {static_cast<uint8_t>(value >> 24), static_cast<uint8_t>(value >> 16),
+-                              static_cast<uint8_t>(value >> 8), static_cast<uint8_t>(value)};
+-    dol::gx_native::write(bytes + (4 - size), size);
++    dol::gx_native::write_word(value, size);
+ }
+ }  // namespace
+ extern "C" void GX_HLE_FIFO_Write32(uint32_t val) { NativeFifoWrite(val, 4); }
 diff --git a/src/platform/input/native_input_switch.cpp b/src/platform/input/native_input_switch.cpp
 index eb07275..486f5ef 100644
 --- a/src/platform/input/native_input_switch.cpp
