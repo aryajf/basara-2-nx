@@ -610,7 +610,7 @@ enum ItemId : int {
 enum Tab : int { kTabGame, kTabGraphic, kTabController, kTabLanguage, kTabCount };
 constexpr TextId kTabNames[kTabCount] = {T_TabGame, T_TabGraphic, T_TabController, T_TabLanguage};
 
-constexpr int kMaxRows = 20;
+constexpr int kMaxRows = 32;  // (the GRAPHIC tab had 19 rows with Glow and Fog: 20 overflowed, build 50)
 constexpr int kRowText = 128;  // (UTF-8: a Japanese character is three bytes)
 constexpr int kLineText = 192;
 
