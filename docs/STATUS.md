@@ -1366,3 +1366,14 @@ GPU hang. Tidak ada `crash_*` (tidak sampai 8 s).
 Build 60: resolusi dinamis 100/90/80 (lantai 80%); `HostReadTimed` di `dvd.cpp` (file tetap terbuka lewat cache `DvdWorkerRead`)
 dan baris `[dvd] last 10 s: N reads, X KB, Y ms in them; slowest ...` di boot.log; DVD async eksperimental hanya bila
 `sdmc:/switch/basara2-nx/dvd_async.txt` ada. Belum diuji.
+
+## Build 61 (v0.2.3 diganti lagi): langkah 1 lock-on musuh
+
+Permintaan pemain: lock-on musuh (jenderal bernama + musuh terdekat, toggle R/R3, geser horizontal ganti target) dan save state.
+Save state tidak dibuat (keadaan eksekusi thread game ada di stack fiber host, bukan hanya RAM Wii).
+Lock-on butuh peta struktur musuh. Dump lama (Switch lain, mem1.bin saat pertempuran): kumpulan objek terbanyak per vtable
+(stride dan jumlah): 0x80CD5480 x428 @768 B (x,y,z di +4/+8/+0xC, skala, rotasi: tampaknya properti peta, bukan prajurit),
+0x80CB6280 x249 @512, 0x80CF1080 x97 @800, 0x80D3A000 x95 @800, 0x8113FA20 x400 @456. Belum ada kelas yang terbukti musuh.
+Build 61: menu GAME, "Save memory dump (debug)": `WiinxWriteMemoryDump` (main.cpp) menulis `dump<n>.txt` (registers) dan
+`dump<n>.bin` (+ `.mem2`) di folder `logs/base_*`, maksimal 3 per run (150 MB tiap dump). Rencana: dua dump di pertempuran
+(pemain pindah) + screenshot yang sama dan nama jenderal di layar, lalu bandingkan untuk menemukan daftar musuh, posisi, HP, flag jenderal.

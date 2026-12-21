@@ -239,6 +239,7 @@ constexpr TextId kFpsModes[] = {T_Off, T_FpsCounter, T_FpsStats};
 // renderer reads them through WiinxPortMenuGraphicsOptions (patch 0005,
 // packed below) and WiinxPortMenuFrameskip.
 constexpr int kLiteral = -1;
+extern "C" bool WiinxWriteMemoryDump(unsigned index) __attribute__((weak));  // (main.cpp, patch 0005)
 struct GraphicChoice {
     const char* key;
     TextId label;
@@ -595,6 +596,7 @@ enum ItemId : int {
     kProfile,
     kAutoProfile,
     kGxTrace,
+    kMemDump,
     kExit,
     kResHandheld,
     kResDocked,
@@ -749,7 +751,7 @@ int items_of(int tab, int* out) {
     int count = 0;
     switch (tab) {
     case kTabGame:
-        for (int id : {kFps, kScreenshot, kSaveSlot, kBackup, kRestore, kProfile, kAutoProfile, kGxTrace, kExit}) {
+        for (int id : {kFps, kScreenshot, kSaveSlot, kBackup, kRestore, kProfile, kAutoProfile, kGxTrace, kMemDump, kExit}) {
             out[count++] = id;
         }
         break;
@@ -860,6 +862,11 @@ void describe(int id, char* label, char* value, char (*description)[kLineText]) 
         text(label, T_TraceLabel);
         std::snprintf(value, kRowText, "A");
         both(T_TraceDesc0, T_TraceDesc1);
+        break;
+    case kMemDump:
+        text(label, T_DumpLabel);
+        std::snprintf(value, kRowText, "A");
+        both(T_DumpDesc0, T_DumpDesc1);
         break;
     case kProfile: {
         text(label, T_ProfileLabel);
@@ -1178,6 +1185,21 @@ void activate(uint64_t now) {
         set_status(T(T_TraceQueued), kGood);
         log_line("GX trace asked for in the menu");
         break;
+    case kMemDump: {
+        // (up to three a run: 150 MB each, the same few files overwritten otherwise)
+        static int dumps = 0;
+        if (dumps >= 3) {
+            break;
+        }
+        ++dumps;
+        if (WiinxWriteMemoryDump && WiinxWriteMemoryDump(static_cast<unsigned>(dumps))) {
+            set_status(Ts(T_DumpDone, dumps), kGood);
+            log_line("memory dump %d written", dumps);
+        } else {
+            set_status("dump failed", kBad);
+        }
+        break;
+    }
     case kBackup:
         do_backup();
         break;
@@ -2227,7 +2249,7 @@ int start_item_at(int x, int y) {
 // what the settings opened here cannot do: nothing runs yet to leave, capture,
 // trace or profile, and the controller screen comes with the game
 bool start_menu_blocked(int id) {
-    return id == kExit || id == kScreenshot || id == kGxTrace || id == kProfile || id == kSetupControllers;
+    return id == kExit || id == kScreenshot || id == kGxTrace || id == kMemDump || id == kProfile || id == kSetupControllers;
 }
 
 // a tap on the settings panel: a tab, or a row (selected, or used when it

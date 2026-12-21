@@ -281,10 +281,42 @@ index deba42a..b7b7485 100644
 +
  }  // namespace wiinx::gx
 diff --git a/src/app/main.cpp b/src/app/main.cpp
-index 0ee4922..db9f21f 100644
+index 0ee4922..7fd445d 100644
 --- a/src/app/main.cpp
 +++ b/src/app/main.cpp
-@@ -882,6 +882,13 @@ void WriteCrashArtifacts(std::string_view reason, std::string_view extraDetails,
+@@ -842,6 +842,31 @@ void ShowRuntimeFatalPopup(std::string_view category, std::string_view details)
+     }
+ }
+ 
++// The guest's memory on demand (the game's menu, GAME tab): dump<index>.bin
++// (MEM1) and dump<index>.bin.mem2 beside the run's crash artifacts, and
++// dump<index>.txt with the registers - the same files a crash writes, for
++// studying the game's objects (basara2-nx's enemies) in a battle that did not
++// crash.
++extern "C" bool WiinxWriteMemoryDump(unsigned index) {
++    try {
++        const std::filesystem::path runDirectory = GetRunLogDirectory();
++        std::ofstream out(runDirectory / ("dump" + std::to_string(index) + ".txt"), std::ios::out | std::ios::trunc);
++        if (!out) {
++            return false;
++        }
++        const CpuContext* cpu = TryGetCpuContext();
++        if (!cpu) {
++            cpu = &GetPersistentCpuContext();
++        }
++        SystemBridge::DumpCpuState(out, cpu);
++        SystemBridge::WriteGuestMemorySnapshot(out, runDirectory / ("dump" + std::to_string(index) + ".bin"));
++        out.flush();
++        return true;
++    } catch (...) {
++        return false;
++    }
++}
++
+ namespace RuntimeCrash {
+ 
+ void WriteCrashArtifacts(std::string_view reason, std::string_view extraDetails,
+@@ -882,6 +907,13 @@ void WriteCrashArtifacts(std::string_view reason, std::string_view extraDetails,
  
  } // namespace RuntimeCrash
  
@@ -298,7 +330,7 @@ index 0ee4922..db9f21f 100644
  
  namespace {
  
-@@ -912,6 +919,42 @@ std::string SwitchMemorySummary() noexcept {
+@@ -912,6 +944,42 @@ std::string SwitchMemorySummary() noexcept {
  
  std::atomic<bool> g_switchConsoleActive{false};
  
@@ -341,7 +373,7 @@ index 0ee4922..db9f21f 100644
  // libnx's console owns the default framebuffer, which Aurora needs for its
  // Vulkan surface, so this is strictly a pre-Aurora affordance: it gives the
  // player visible progress during the several seconds of boot instead of a
-@@ -929,6 +972,12 @@ constexpr const char* kBootFooter = "GITHUB | NX-MOD | WII-NX";
+@@ -929,6 +997,12 @@ constexpr const char* kBootFooter = "GITHUB | NX-MOD | WII-NX";
  std::streambuf* g_savedCoutBuffer = nullptr;
  
  void SwitchConsoleBegin() noexcept {
@@ -354,7 +386,7 @@ index 0ee4922..db9f21f 100644
      consoleInit(nullptr);
      // stdout now drives the screen, but generated code (the data-section
      // loader) and parts of the runtime print through std::cout. Point that
-@@ -1022,11 +1071,20 @@ void SwitchConsoleStatus(const char* status) noexcept {
+@@ -1022,11 +1096,20 @@ void SwitchConsoleStatus(const char* status) noexcept {
  }
  
  void SwitchConsoleEnd() noexcept {
@@ -378,7 +410,7 @@ index 0ee4922..db9f21f 100644
      if (g_savedCoutBuffer != nullptr) {
          std::cout.rdbuf(g_savedCoutBuffer);
          g_savedCoutBuffer = nullptr;
-@@ -1041,6 +1099,7 @@ void SwitchConsoleEnd() noexcept {
+@@ -1041,6 +1124,7 @@ void SwitchConsoleEnd() noexcept {
  }
  
  const std::chrono::steady_clock::time_point g_switchBootStart = std::chrono::steady_clock::now();
@@ -386,7 +418,7 @@ index 0ee4922..db9f21f 100644
  
  // Network log. boot.log cannot survive a whole-OS hang: the SD card's
  // filesystem belongs to an OS service, and a hard reboot drops whatever it had
-@@ -1583,6 +1642,14 @@ void AbortSignalHandler(int signum) {
+@@ -1583,6 +1667,14 @@ void AbortSignalHandler(int signum) {
  
  } // namespace
  
@@ -401,7 +433,7 @@ index 0ee4922..db9f21f 100644
  // Retained as the thin public wrapper over WriteFatalLogImpl (declared in
  // system_bridge.h); it has no in-tree callers because every fatal path now goes
  // through RuntimeCrash::WriteCrashArtifacts.
-@@ -1718,10 +1785,30 @@ void SwitchTraceRing(const char* text) noexcept {
+@@ -1718,10 +1810,30 @@ void SwitchTraceRing(const char* text) noexcept {
      }
      const uint64_t slot = g_traceRingWrite.fetch_add(1, std::memory_order_relaxed);
      char* entry = g_traceRing[slot % kTraceRingSlots];
@@ -436,7 +468,7 @@ index 0ee4922..db9f21f 100644
  }
  
  // Sends the ring oldest-first over UDP only (the console may be wedged; a file
-@@ -1959,8 +2046,9 @@ void PcSample() noexcept {
+@@ -1959,8 +2071,9 @@ void PcSample() noexcept {
  // lr and six frame-record return addresses, all as module offsets. A hang
  // shows up as the same stack every second.
  extern "C" std::atomic<uint32_t> g_gxDecodeThreadHandle;
@@ -448,7 +480,7 @@ index 0ee4922..db9f21f 100644
  
  void PcStackSample(int which, Handle thread) noexcept {
      g_pcStackValid[which] = false;
-@@ -2022,13 +2110,59 @@ void PcSampleGx() noexcept {
+@@ -2022,13 +2135,59 @@ void PcSampleGx() noexcept {
      ++g_pcGxSampleCount;
  }
  
@@ -509,7 +541,7 @@ index 0ee4922..db9f21f 100644
      }
      const uint32_t marker[2] = {0xFFFFFFFFu, static_cast<uint32_t>(nowMs)};
      std::fwrite(marker, sizeof(marker), 1, g_pcSampleFile);
-@@ -2037,9 +2171,14 @@ void PcSampleFlush(uint64_t nowMs) noexcept {
+@@ -2037,9 +2196,14 @@ void PcSampleFlush(uint64_t nowMs) noexcept {
      std::fwrite(gxMarker, sizeof(gxMarker), 1, g_pcSampleFile);
      std::fwrite(g_pcGxSamples, sizeof(uint32_t) * 2, g_pcGxSampleCount, g_pcSampleFile);
      g_pcGxSampleCount = 0;
@@ -525,7 +557,7 @@ index 0ee4922..db9f21f 100644
          if (g_pcStackValid[which]) {
              std::fwrite(g_pcStacks[which], sizeof(g_pcStacks[which]), 1, g_pcSampleFile);
          }
-@@ -2063,11 +2202,6 @@ void SwitchWatchdogMain(void*) {
+@@ -2063,11 +2227,6 @@ void SwitchWatchdogMain(void*) {
              if (g_switchWatchStop.load(std::memory_order_acquire)) {
                  return;
              }
@@ -537,7 +569,7 @@ index 0ee4922..db9f21f 100644
              // Plain globals on Switch (see mkw_thread_local.h), so the watchdog
              // can read the main thread's values directly.
              ProfileSample(*const_cast<const volatile uint32_t*>(&RecompMod::g_currentTranslatedExecutionAddress),
-@@ -2078,6 +2212,16 @@ void SwitchWatchdogMain(void*) {
+@@ -2078,6 +2237,16 @@ void SwitchWatchdogMain(void*) {
              if (pcSamplerLive) {
                  PcSample();
                  PcSampleGx();
@@ -554,7 +586,7 @@ index 0ee4922..db9f21f 100644
              }
          }
          {
-@@ -2085,6 +2229,14 @@ void SwitchWatchdogMain(void*) {
+@@ -2085,6 +2254,14 @@ void SwitchWatchdogMain(void*) {
              if (pcSamplerLive && !g_pcSamplerBroken) {
                  PcSampleFlush(nowMs);
              }
@@ -569,7 +601,7 @@ index 0ee4922..db9f21f 100644
              // (off unless profiling: each sample pauses the game thread, a
              // thousand times a second - kPcSampler)
              const bool wasLive = pcSamplerLive;
-@@ -2162,6 +2314,33 @@ void SwitchWatchdogMain(void*) {
+@@ -2162,6 +2339,33 @@ void SwitchWatchdogMain(void*) {
              SwitchDumpTraceRing();
              RuntimeCrash::WriteCrashArtifacts("noframes", "no frame drawn for eight seconds", nullptr);
          }
@@ -603,7 +635,7 @@ index 0ee4922..db9f21f 100644
          const long long ms = std::chrono::duration_cast<std::chrono::milliseconds>(
                                   std::chrono::steady_clock::now() - g_switchBootStart)
                                   .count();
-@@ -2289,6 +2468,10 @@ void StartSwitchHeartbeat() {
+@@ -2289,6 +2493,10 @@ void StartSwitchHeartbeat() {
  
  #if defined(__SWITCH__)
  extern "C" void WiinxEarlyHeapCheck(const char* stage) __attribute__((weak));
@@ -614,7 +646,7 @@ index 0ee4922..db9f21f 100644
  #endif
  
  int RuntimeMain(int argc, char** argv) {
-@@ -2321,6 +2504,10 @@ int RuntimeMain(int argc, char** argv) {
+@@ -2321,6 +2529,10 @@ int RuntimeMain(int argc, char** argv) {
      }
      SwitchNetLogInit();
      StartSwitchWatchdog();
