@@ -160,6 +160,41 @@ Pengaturan disimpan di `sdmc:/switch/basara2-nx/port_settings.ini`
 (hapus untuk kembali ke bawaan), backup save di `.../save_backup/`. Tidak ada
 save state: lihat docs/STATUS.md.
 
+### Backup dan restore save game
+
+Save game ada di `sdmc:/switch/basara2-nx/system/nand/title/00010004/5242534a/data/`
+(folder yang sama untuk versi Original dan Indonesia).
+
+**Backup (dari menu):** tahan Minus + Plus, tab GAME, pilih slot (1-3), lalu
+Backup. Salinan masuk ke `sdmc:/switch/basara2-nx/save_backup/slotN/`.
+
+**Restore (dari menu):** pilih slot yang sama, lalu Restore. Save yang sedang
+dipakai disimpan dulu ke `save_backup/before_restore/`. Folder itu ditimpa tiap
+restore, jadi salin keluar dulu kalau save lama masih penting.
+
+**Backup manual:** salin seluruh isi folder `data/` di atas ke PC lewat MTP atau
+kartu SD. Untuk mengembalikan, taruh isinya (file `banner.bin` dan file save game
+di dalamnya) langsung di `save_backup/slotN/`, lalu Restore di menu.
+
+**Memakai save dari sumber lain (mis. save 100% dari internet):** port ini hanya
+membaca *folder data* gaya Dolphin, bukan file `data.bin` / `savegame.bin`
+terenkripsi dari konsol Wii. Mengganti nama atau menyalin `data.bin` langsung ke
+slot tidak akan berhasil: game tidak menemukan save-nya dan menawarkan format.
+Ubah dulu di PC, dengan salah satu cara:
+
+- **Skrip repo ini:** `python3 tools/wiisave-convert.py data.bin folder-hasil`
+  (butuh `openssl`; dijalankan di WSL/Linux). Hasilnya `banner.bin` dan file
+  save game (`basara2w.dat`).
+- **Dolphin:** File, Import Wii Save, pilih `data.bin`, lalu ambil folder
+  `<folder Dolphin>/Wii/title/00010000/5242534a/data/`.
+
+Lalu salin isi folder hasil (bukan file `data.bin`-nya) ke
+`sdmc:/switch/basara2-nx/save_backup/slot1/`, pilih slot 1 di menu GAME, dan
+Restore. Save harus untuk game Sengoku Basara 2 Heroes versi Jepang (ID `RBSJ`).
+
+Backup dulu save yang ada sebelum restore, dan jangan menjalankan game saat
+menyalin file ke SD.
+
 Tombol Capture Switch berfungsi (NRO meminta izinnya saat mulai). Sebagai
 cadangan, GAME → Ambil screenshot menyimpan frame game sebagai BMP di
 `sdmc:/switch/basara2-nx/screenshots/`.

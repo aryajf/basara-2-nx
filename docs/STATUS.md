@@ -1253,3 +1253,31 @@ menghasilkan kode identik), termasuk dynamic resolution build 45 (bereaksi pada 
   updater di menu awal menarik NRO ini menggantikan build PGO yang force close.
 - NRO: SHA-256 `add8a253352aa9bb5a610e176d74fdd3c13704f777b0dac96040ebd78b266861`,
   165.403.304 B. Belum diuji di konsol setelah rilis.
+
+## Run 40 (build 49 = v0.2.1) dan build 50 = v0.2.2
+
+Log 51 menit (12:05-12:59, 18 Des), 15 screenshot Album. Temuan:
+
+- Rata-rata 53 fps game (jendela 60 frame). Pertarungan ramai: render thread (R1) 95% sibuk, 1,4-1,6 s per 60 frame
+  (37-42 fps). Peta Kenshin paling berat: 48-52 ribu display list per 60 frame (870 per frame, 33-40 MB), `lists`
+  900-1080 ms + `texture copies` 270 ms (5 salinan EFB per frame, tiap salinan menunggu pipe R2 kosong) per 60 frame.
+  Profil R1 (auto_profile): ConvertVerticesFused 16%, RunDraw 16%, ReadColor 3%, memmove 4%, dan 6% tertahan di mutex
+  (`svcArbitrateLock` + `mutexLock`): game thread mengunci antrean per paket. R2 (pipe) 59% tidur.
+- Dynamic resolution bolak-balik 75%/85% (GPU 5-15 ms per frame saat 75%): di GPU 460 MHz satu langkah kurang.
+- Shader pack di SD: 68 shader (63 -> 68 di run ini); stall kompilasi UAM hanya sekali per kombinasi baru.
+- HUD: bar nyawa musuh bergeser dari kepala. Penyebab: hack widescreen build 44-49 menskalakan baris x proyeksi hanya di
+  GPU (`State::XfUniforms`), sedangkan game menghitung posisi bar dari matriks proyeksi kamera yang tetap 4:3.
+- Terang: peta Kenshin (kabut/glow) putih berlebihan, bertambah putih seiring pertarungan; model ikut pudar. Penyebab
+  belum terbukti (log tidak punya data peta itu). Salinan EFB 224x196 RGBA8/I8/A8 (`gx-newcopy`) terdeteksi: itu lapisan
+  glow game. Fog dan TEV sama dengan Dolphin menurut kode.
+
+Build 50 (v0.2.2):
+- `native/basara2_widescreen.cpp`: override `C_MTXPerspective` (0x80366084, satu-satunya pemanggil 0x802BF3F4 dipakai semua
+  kamera 0x8004B9D0..0x8005303C), baris x x0,75 saat Widescreen On. Matriks kamera yang dipakai game untuk menaruh bar
+  sama dengan yang digambar. GPU hanya mengembalikan skala itu untuk viewport kecil (<200).
+- Opsi GRAPHIC baru `glow` (On/Off: lewati draw blend aditif/alpha yang mengambil salinan EFB) dan `fog` (On/Off), bit 18
+  dan 19 `WiinxPortMenuGraphicsOptions`; log `gx-glow` tiap 60 frame (draw bertekstur salinan EFB: aditif / veil alpha,
+  draw berkabut) dan 24 baris `gx-glow N` yang menjelaskan blend/TEV draw itu. Untuk mencari tahu lapisan mana yang
+  membuat Kenshin terang.
+- R1 mengambil sampai 8 paket per kunci (sebelumnya dua kunci per paket).
+- Dynamic resolution: langkah 100/85/75/65; di atas 10 ms langsung 75%, 65% hanya jika 75% masih menunggu.

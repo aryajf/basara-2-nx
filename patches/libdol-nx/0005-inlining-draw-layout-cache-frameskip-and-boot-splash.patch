@@ -172,10 +172,10 @@ index 438c68d..7a2c3fb 100644
      void LoadCP(std::uint8_t reg, std::uint32_t value);
      std::uint8_t AttrType(std::uint8_t attr) const;  // GX_NONE / DIRECT / INDEX8 / INDEX16
 diff --git a/include/wiinx/format/gx/state.hpp b/include/wiinx/format/gx/state.hpp
-index 203c947..67a466c 100644
+index 203c947..158b7cf 100644
 --- a/include/wiinx/format/gx/state.hpp
 +++ b/include/wiinx/format/gx/state.hpp
-@@ -55,6 +55,11 @@ struct TlutLoad {
+@@ -55,6 +55,16 @@ struct TlutLoad {
  // the SDK's TEV presets (GXSetTevOp)
  enum class TevMode : std::uint8_t { Modulate, Decal, Blend, Replace, PassClr };
  
@@ -184,10 +184,15 @@ index 203c947..67a466c 100644
 +// picture stretched to 16:9. 1: as the game set it.
 +void SetWideScale(float scale);
 +
++// (diagnosis and choice, build 50) false: no draw is fogged, whatever the game
++// set - a bright map's haze told from its glow. Applies from the next shader
++// the state asks for.
++void SetFogEnabled(bool enabled);
++
  class State {
    public:
      State();  // GXInit's defaults
-@@ -204,8 +209,17 @@ class State {
+@@ -204,8 +214,17 @@ class State {
      std::uint32_t mTexInvalidations = 0;
      std::array<std::uint64_t, 4> mBpWritten{};  // (a register never loaded holds the setters' defaults)
      static constexpr std::uint32_t kXfShadow = 0x1100;
@@ -1315,10 +1320,16 @@ index 07dd6bf..908114b 100644
      if (mDraw) {
          mDraw(draw);
 diff --git a/src/format/gx/state.cpp b/src/format/gx/state.cpp
-index 84704bf..68d7823 100644
+index 84704bf..956500a 100644
 --- a/src/format/gx/state.cpp
 +++ b/src/format/gx/state.cpp
-@@ -526,7 +526,7 @@ bool State::XfUnchanged(std::uint32_t address, const std::uint32_t* words, std::
+@@ -1,4 +1,5 @@
+ // GX's state, as the SDK's setters change it (wiinx/format/gx/state.hpp).
++#include <atomic>
+ #include "wiinx/format/gx/state.hpp"
+ 
+ #include <cstring>
+@@ -526,7 +527,7 @@ bool State::XfUnchanged(std::uint32_t address, const std::uint32_t* words, std::
          return false;
      }
      for (std::uint32_t i = 0; i < count; ++i) {
@@ -1327,7 +1338,7 @@ index 84704bf..68d7823 100644
              return false;
          }
      }
-@@ -685,8 +685,8 @@ void State::ApplyBP(std::uint32_t value) {
+@@ -685,8 +686,8 @@ void State::ApplyBP(std::uint32_t value) {
  void State::ApplyXF(std::uint32_t address, const std::uint32_t* words, std::uint32_t count) {
      ++mGeneration;
      for (std::uint32_t i = 0; i < count && address + i < kXfShadow; ++i) {
@@ -1338,7 +1349,24 @@ index 84704bf..68d7823 100644
      }
      if (address < 0x1000) {
          mDirty |= kDirtyXfUniforms;  // matrix and light memory (registers mark themselves)
-@@ -921,6 +921,11 @@ std::vector<std::uint8_t> State::XfUniforms() const {
+@@ -849,9 +850,16 @@ void State::RebuildProjection() {
+ 
+ // --- what a draw takes
+ 
++namespace {
++std::atomic<bool> g_fogEnabled{true};
++}
++
+ TevConfig State::Tev() const {
+     TevConfig config = mTev;
+     config.texCoordCount = mVertex.texGenCount;
++    if (!g_fogEnabled.load(std::memory_order_relaxed)) {
++        config.fogType = 0;
++    }
+     // The indirect stages, straight from their BP registers (Dolphin's names):
+     // GENMODE's count, RAS1_IREF's coordinate and map for each, RAS1_SS0/SS1's
+     // scales, and each TEV stage's TevStageIndirect.
+@@ -921,6 +929,12 @@ std::vector<std::uint8_t> State::XfUniforms() const {
      return out;
  }
  
@@ -1346,20 +1374,28 @@ index 84704bf..68d7823 100644
 +float g_wideScale = 1.0f;
 +}
 +void SetWideScale(float scale) { g_wideScale = scale; }
++void SetFogEnabled(bool enabled) { g_fogEnabled.store(enabled, std::memory_order_relaxed); }
 +
  void State::XfUniforms(std::vector<std::uint8_t>& out) const {
      out.assign(kXfBlockSize, 0);
      PutRows(out, 0, mPosRows.data(), 30);
-@@ -928,6 +933,14 @@ void State::XfUniforms(std::vector<std::uint8_t>& out) const {
+@@ -928,6 +942,21 @@ void State::XfUniforms(std::vector<std::uint8_t>& out) const {
      PutRows(out, 960, mTexRows.data(), 30);
      PutRows(out, 1440, mPostRows.data(), 60);
      PutRows(out, 2400, mProj.data(), 4);
-+    // (the 3D scene only: 2D is orthographic, and small viewports are pictures
-+    // drawn to be textures. The half width: Basara 2 Heroes draws 448 wide, 224 -
-+    // a threshold of 300 kept the hack from ever running, build 42-43)
-+    if (g_wideScale != 1.0f && !mProjOrtho && (mViewport[0] >= 200.0f || mViewport[0] <= -200.0f)) {
-+        const std::array<float, 4> row{mProj[0][0] * g_wideScale, mProj[0][1] * g_wideScale,
-+                                       mProj[0][2] * g_wideScale, mProj[0][3] * g_wideScale};
++    // (widescreen hack) The game builds its perspective matrices pre-scaled by
++    // g_wideScale (basara2_widescreen.cpp, in C_MTXPerspective): the 3D scene
++    // is wider AND what the game computes from the same matrix - the life
++    // gauges over heads, the markers - lines up with it. Scaled here instead,
++    // the gauges drifted away from their owners towards the sides (build
++    // 44-49). What is left to do here is to take the scale back out of the
++    // small viewports: pictures drawn to be textures (a portrait in a window,
++    // 224 wide, not the half of the 448-wide scene), which the game draws with
++    // the same matrix routine but which are not stretched across the screen.
++    if (g_wideScale != 1.0f && !mProjOrtho && !(mViewport[0] >= 200.0f || mViewport[0] <= -200.0f)) {
++        const float undo = 1.0f / g_wideScale;
++        const std::array<float, 4> row{mProj[0][0] * undo, mProj[0][1] * undo, mProj[0][2] * undo,
++                                       mProj[0][3] * undo};
 +        PutRows(out, 2400, &row, 1);
 +    }
      for (int c = 0; c < 2; ++c) {
@@ -2193,7 +2229,7 @@ index 61e47aa..e30847d 100644
  void gx_frame_done();
  // The next draw binds everything again, whatever changed: a new frame (its
 diff --git a/src/platform/gpu/dk_gx_renderer_switch.cpp b/src/platform/gpu/dk_gx_renderer_switch.cpp
-index 2a8d22c..b75c3f6 100644
+index 2a8d22c..b01ba4a 100644
 --- a/src/platform/gpu/dk_gx_renderer_switch.cpp
 +++ b/src/platform/gpu/dk_gx_renderer_switch.cpp
 @@ -9,8 +9,18 @@
@@ -2502,16 +2538,55 @@ index 2a8d22c..b75c3f6 100644
    return &slot->view;
  }
  
-@@ -496,9 +667,16 @@ void probe_finish();  // (the probe, below)
+@@ -437,8 +608,20 @@ TextureView* placeholder() {
+ // what bind_textures last bound at each map (the dirty audit compares)
+ TexMap g_boundMaps[8];
+ 
++// Whether one of the maps the last bind_textures bound is a copy of the EFB
++// (what a draw samples is that last bind, until the next one: the dirty flags
++// say when it changes). A draw of a screen's copy over the screen, blended, is
++// the game's glow layer.
++bool g_boundCopy = false;
++// (diagnosis, build 50) what such draws look like, a count a second and the
++// first of each kind in full: a bright map's glow, which blend and how many
++struct GlowStats {
++  uint32_t additive = 0, veil = 0, other = 0, skipped = 0, fogged = 0, draws = 0;
++} g_glow;
++
+ void bind_textures(const State& state, const TevConfig& tev, const CommandProcessor::Memory& memory) {
+   bool bound[8] = {};
++  g_boundCopy = false;
+   DkCmdBuf cmd = commands();
+   bind_descriptor_sets();
+   // the TEV stages' maps, then the indirect stages' (tev.hpp binds map m at m)
+@@ -464,6 +647,11 @@ void bind_textures(const State& state, const TevConfig& tev, const CommandProces
+     const TexMap map = state.Texture(texMap);
+     g_boundMaps[texMap] = map;
+     TextureView* view = texture_for(state, map, memory);
++    if (view) {
++      if (const auto copy = g_efbCopies.find(map.address); copy != g_efbCopies.end() && view == &copy->second->view) {
++        g_boundCopy = true;
++      }
++    }
+     if (!view) {
+       // Not readable (an unknown format, an address outside memory, a palette
+       // not loaded): a white texel rather than whatever the binding last held
+@@ -496,9 +684,22 @@ void probe_finish();  // (the probe, below)
  void gx_frame_done() {
    probe_finish();
    ++g_frame;
 +  g_customUploaded = 0;
 +  wiinx::gx::SetWideScale((graphics_options() & 0x20000u) != 0 ? 0.75f : 1.0f);
++  wiinx::gx::SetFogEnabled((graphics_options() & 0x80000u) == 0);
 +  ::custom_textures::Configure((graphics_options() & 0x4000u) != 0, (graphics_options() & 0x8000u) != 0);
    if (g_frame % 60 != 0) {
      return;
    }
++  log("gx-glow: last 60 frames: %u draws, %u fogged; draws of a screen copy: %u additive, %u alpha veil, %u other, "
++      "%u skipped (glow %s, fog %s)",
++      g_glow.draws, g_glow.fogged, g_glow.additive, g_glow.veil, g_glow.other, g_glow.skipped,
++      (graphics_options() & 0x40000u) != 0 ? "off" : "on", (graphics_options() & 0x80000u) != 0 ? "off" : "on");
++  g_glow = GlowStats{};
 +  log("gx-tex: last 60 frames %u textures hashed whole after an invalidate (%llu KB), %zu cached", g_fullHashes,
 +      static_cast<unsigned long long>(g_fullHashBytes / 1024), g_textures.size());
 +  g_fullHashes = 0;
@@ -2519,7 +2594,7 @@ index 2a8d22c..b75c3f6 100644
    for (auto it = g_textures.begin(); it != g_textures.end();) {
      if (g_frame - it->second->lastUsed > kEvictAge) {
        destroy(it->second->view);
-@@ -632,6 +810,7 @@ void efb_copy(uint32_t address, uint32_t width, uint32_t height, const Texture&
+@@ -632,6 +833,7 @@ void efb_copy(uint32_t address, uint32_t width, uint32_t height, const Texture&
    if (address == 0 || width == 0 || height == 0 || source.width == 0 || source.height == 0) {
      return;
    }
@@ -2527,7 +2602,7 @@ index 2a8d22c..b75c3f6 100644
    auto& slot = g_efbCopies[address];
    if (!slot || slot->width != width || slot->height != height) {
      if (slot) {
-@@ -713,6 +892,337 @@ void efb_copy(uint32_t address, uint32_t width, uint32_t height, const Texture&
+@@ -713,6 +915,337 @@ void efb_copy(uint32_t address, uint32_t width, uint32_t height, const Texture&
    slot->ram = ram_hash(memory, address, width, height);
  }
  
@@ -2865,7 +2940,40 @@ index 2a8d22c..b75c3f6 100644
  void shutdown_gx() {
    for (auto& [key, cached] : g_textures) {
      destroy(cached->view);
-@@ -1334,9 +1844,11 @@ bool draw_gx(const State& state, const Draw& draw, uint32_t width, uint32_t heig
+@@ -1150,6 +1683,32 @@ bool draw_staged(const State& state, DkPrimitive primitive, Allocation vertices,
+       dkCmdBufSetLineWidth(cmd, std::max(1.0f, static_cast<float>(lpsize & 0xFF) / 6.0f * scale));
+     }
+   }
++  ++g_glow.draws;
++  if (c.tev.fogType != 0) {
++    ++g_glow.fogged;
++  }
++  if (g_boundCopy) {
++    const wiinx::gx::PixelState& px = state.Pixel();
++    const bool blended = px.blendMode == wiinx::gx::BlendMode::Blend;
++    const bool additive = blended && px.dstFactor == wiinx::gx::BlendFactor::One;
++    const bool veil = blended && px.srcFactor == wiinx::gx::BlendFactor::SrcAlpha &&
++                      px.dstFactor == wiinx::gx::BlendFactor::InvSrcAlpha;
++    static uint32_t described = 0;
++    if ((additive || veil) && described < 24) {
++      ++described;
++      const TevConfig tev = state.Tev();
++      log("gx-glow %u: frame %u: %s, src %d dst %d, %u TEV stages, alphaWrite %d colorWrite %d efbAlpha %d, %u vertices, "
++          "viewport %.0f/%.0f",
++          described, g_frame, additive ? "additive" : "alpha veil", static_cast<int>(px.srcFactor),
++          static_cast<int>(px.dstFactor), static_cast<unsigned>(tev.stageCount), px.alphaWrite, px.colorWrite,
++          px.efbAlpha, count, viewport.width, viewport.height);
++    }
++    (additive ? g_glow.additive : veil ? g_glow.veil : g_glow.other) += 1;
++    if ((additive || veil) && (graphics_options() & 0x40000u) != 0) {
++      ++g_glow.skipped;
++      return true;  // (the glow layer, switched off: nothing drawn)
++    }
++  }
+   if (indexCount != 0) {
+     // (captured and replayed like the vertex buffer's bind: our own words)
+     uint32_t idxWords[16];
+@@ -1334,9 +1893,11 @@ bool draw_gx(const State& state, const Draw& draw, uint32_t width, uint32_t heig
    // the vertices, converted where the GPU reads them
    const uint32_t vertexBytes = static_cast<uint32_t>(draw.count * kVertexFloats * sizeof(float));
    Allocation vertices = stage(vertexBytes, 16);
@@ -2880,7 +2988,7 @@ index 2a8d22c..b75c3f6 100644
    }
    if (probing()) {
 diff --git a/src/platform/gpu/gx_native_switch.cpp b/src/platform/gpu/gx_native_switch.cpp
-index 7d88ab2..b775912 100644
+index 7d88ab2..c651c70 100644
 --- a/src/platform/gpu/gx_native_switch.cpp
 +++ b/src/platform/gpu/gx_native_switch.cpp
 @@ -12,6 +12,7 @@
@@ -3399,6 +3507,11 @@ index 7d88ab2..b775912 100644
 -      xfb->address = address;
 +    if (!r.passOpen || !r.framePass) {
 +      return;
++    }
++    r.send_batch();
++    pipe_drain();
++    if (r.snapFrame) {
++      snapshot(r, 99999);  // (the frame as finished)
      }
 -    xfb->used = ++r.copies;
 -    xfb->width = r.width;
@@ -3406,11 +3519,6 @@ index 7d88ab2..b775912 100644
 -    if (x1 > x0 && y1 > y0 && xfb->image.block) {
 -      dk::copy_texture(r.efb, 0, DkImageRect{x0, y0, 0, x1 - x0, y1 - y0, 1}, xfb->image, 0,
 -                       DkImageRect{0, 0, 0, r.width, r.height, 1}, /*filter=*/true);
-+    r.send_batch();
-+    pipe_drain();
-+    if (r.snapFrame) {
-+      snapshot(r, 99999);  // (the frame as finished)
-+    }
 +    dk::end_pass();
 +    // What the display copy takes (GXSetDispCopySrc) stretched over the whole
 +    // screen, as VI stretches the XFB: Mario Kart Wii draws 608x456 of the EFB,
@@ -3665,7 +3773,7 @@ index 7d88ab2..b775912 100644
  } g_thread;
  
  void run(Packet& p) {
-@@ -1187,20 +1544,47 @@ void loop() {
+@@ -1187,29 +1544,81 @@ void loop() {
    std::unique_lock<std::mutex> held(g_thread.lock);
    for (;;) {
      g_thread.renderWaiting = true;
@@ -3684,13 +3792,35 @@ index 7d88ab2..b775912 100644
 +      g_thread.wake.wait(held, [] { return !g_thread.queue.empty(); });
 +    }
      g_thread.renderWaiting = false;
-     Packet p = std::move(g_thread.queue.front());
-     g_thread.queue.pop_front();
+-    Packet p = std::move(g_thread.queue.front());
+-    g_thread.queue.pop_front();
++    // Up to kTake packets out of the queue under one lock, run one after the
++    // other, and their bookkeeping under one lock again: the game thread takes
++    // that lock for every packet it queues, hundreds a frame, and the render
++    // thread's two takings per packet met it often enough for a contended
++    // mutex - a system call each - to be 6% of the thread in a battle (testing
++    // run 40). A frame's end ends the batch: what waits for it is told at
++    // once. `busy` stays set for the whole batch, so the queue looking empty
++    // while some are still to run does not let wait_idle through.
++    constexpr size_t kTake = 8;
++    Packet batch[kTake];
++    size_t taken = 0;
++    while (taken < kTake && !g_thread.queue.empty()) {
++      batch[taken] = std::move(g_thread.queue.front());
++      g_thread.queue.pop_front();
++      ++taken;
++      if (batch[taken - 1].kind == Packet::Kind::EndFrame) {
++        break;
++      }
++    }
      g_thread.busy = true;
      held.unlock();
-+    Renderer& r = renderer();
-     {
+-    {
 -      const Ticks timed{g_timing.busy};
++    Renderer& r = renderer();
++    bool frameEnded = false;
++    for (size_t i = 0; i < taken; ++i) {
++      Packet& p = batch[i];
 +      const uint64_t start = armGetSystemTick(), acquired = g_timing.acquire;
        run(p);
 +      const uint64_t spent = armGetSystemTick() - start;
@@ -3699,11 +3829,15 @@ index 7d88ab2..b775912 100644
 +      // (the frame's own work: not the wait for a screen image in its present)
 +      const uint64_t waited = p.kind == Packet::Kind::EndFrame ? g_timing.acquire - acquired : 0;
 +      r.frameBusy += spent > waited ? spent - waited : 0;
++      if (p.kind == Packet::Kind::EndFrame) {
++        frameEnded = true;
++      }
++      g_thread.done.fetch_add(1, std::memory_order_release);
      }
      held.lock();
      g_thread.busy = false;
-+    g_thread.done.fetch_add(1, std::memory_order_release);
-     if (p.kind == Packet::Kind::EndFrame) {
+-    if (p.kind == Packet::Kind::EndFrame) {
++    if (frameEnded) {
        ++g_thread.framesDone;
 +      // the next frame drawn or not: not when this one was not, nor unless
 +      // it took longer than a 60 Hz frame while the game thread waited for it
@@ -3715,7 +3849,23 @@ index 7d88ab2..b775912 100644
      }
      // (a frame queues hundreds of packets - one before every display list
      // called - so the pool is deep enough that the game thread rarely
-@@ -1217,13 +1601,20 @@ void loop() {
+     // allocates: malloc was 2% of its time with 16)
+-    if (p.bytes.capacity() != 0 && g_thread.spare.size() < 512) {
+-      p.bytes.clear();
+-      g_thread.spare.push_back(std::move(p.bytes));
++    for (size_t i = 0; i < taken; ++i) {
++      Packet& p = batch[i];
++      if (p.bytes.capacity() != 0 && g_thread.spare.size() < 512) {
++        p.bytes.clear();
++        g_thread.spare.push_back(std::move(p.bytes));
++      }
+     }
+-    if (g_thread.queue.empty() || p.kind == Packet::Kind::EndFrame) {
++    if (g_thread.queue.empty() || frameEnded) {
+       if (g_thread.gameWaiting != 0) {
+         g_thread.idle.notify_all();
+       }
+@@ -1217,13 +1626,20 @@ void loop() {
    }
  }
  
@@ -3738,7 +3888,7 @@ index 7d88ab2..b775912 100644
      wake = g_thread.renderWaiting;
    }
    // (a render thread not asleep looks at the queue again before it sleeps:
-@@ -1234,7 +1625,23 @@ void push(Packet&& p) {
+@@ -1234,7 +1650,23 @@ void push(Packet&& p) {
  }
  
  // what the game thread wrote since the last packet, as a packet
@@ -3762,7 +3912,7 @@ index 7d88ab2..b775912 100644
    if (g_thread.pending.empty()) {
      return;
    }
-@@ -1269,6 +1676,20 @@ extern "C" bool WiinxGxRenderIdle() {
+@@ -1269,6 +1701,20 @@ extern "C" bool WiinxGxRenderIdle() {
    return g_thread.queue.empty() && !g_thread.busy;
  }
  
@@ -3783,7 +3933,7 @@ index 7d88ab2..b775912 100644
  namespace {
  void wait_idle() {
    std::unique_lock<std::mutex> held(g_thread.lock);
-@@ -1285,8 +1706,24 @@ void write(const uint8_t* data, size_t size) {
+@@ -1285,8 +1731,24 @@ void write(const uint8_t* data, size_t size) {
    }
    g_timing.fifoBytes.store(g_timing.fifoBytes.load(std::memory_order_relaxed) + size, std::memory_order_relaxed);
    g_timing.fifoWrites.store(g_timing.fifoWrites.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
@@ -3810,7 +3960,7 @@ index 7d88ab2..b775912 100644
      push_bytes();
    }
  }
-@@ -1387,12 +1824,18 @@ void end_frame(uint32_t xfb) {
+@@ -1387,12 +1849,18 @@ void end_frame(uint32_t xfb) {
    p.kind = Packet::Kind::EndFrame;
    p.a = xfb;
    push(std::move(p));
@@ -3831,7 +3981,7 @@ index 7d88ab2..b775912 100644
    --g_thread.gameWaiting;
  }
  
-@@ -1400,8 +1843,10 @@ wiinx::gx::State& state() { return renderer().state; }
+@@ -1400,8 +1868,10 @@ wiinx::gx::State& state() { return renderer().state; }
  
  Counts take_counts() {
    Renderer& r = renderer();

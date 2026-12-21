@@ -275,6 +275,10 @@ constexpr GraphicChoice kGraphicChoices[] = {
     {"widescreen", T_Widescreen, {T_On, T_Off}, {}, 2, 0, {T_WidescreenDesc0, T_WidescreenDesc1}, false, true},
     {"custom_textures", T_CustomTex, {T_Off, T_On}, {}, 2, 0, {T_CustomTexDesc0, T_CustomTexDesc1}, false, true},
     {"prefetch_textures", T_Prefetch, {T_Off, T_On}, {}, 2, 0, {T_PrefetchDesc0, T_PrefetchDesc1}, false, true},
+    // (a diagnosis as much as a choice, build 50: a bright map - Kenshin's - and
+    // which of the two layers makes it bright)
+    {"glow", T_Glow, {T_On, T_Off}, {}, 2, 0, {T_GlowDesc0, T_GlowDesc1}},
+    {"fog", T_Fog, {T_On, T_Off}, {}, 2, 0, {T_FogDesc0, T_FogDesc1}},
 };
 
 const char* choice_value(const GraphicChoice& choice, int value) {
@@ -298,7 +302,9 @@ enum GraphicIndex : int {
     kGfxUpscale,
     kGfxWidescreen,
     kGfxCustomTextures,
-    kGfxPrefetch
+    kGfxPrefetch,
+    kGfxGlow,
+    kGfxFog
 };
 
 // The GRAPHIC tab's presets: the two resolutions and every option above up to
@@ -346,7 +352,7 @@ std::atomic<int> g_resolution[2] = {{0}, {0}};
 std::atomic<uint64_t> g_profileUntil{0};  // ms: the profile runs until then
 std::atomic<bool> g_autoProfile{true};
 // (the defaults, as kGraphicChoices has them, until the settings are read)
-std::atomic<int> g_graphic[kGraphicCount] = {{0}, {0}, {0}, {0}, {0}, {0}, {1}, {1}, {0}, {1}, {1}, {0}, {0}, {0}, {0}, {0}};
+std::atomic<int> g_graphic[kGraphicCount] = {{0}, {0}, {0}, {0}, {0}, {0}, {1}, {1}, {0}, {1}, {1}, {0}, {0}, {0}, {0}, {0}, {0}, {0}};
 std::atomic<bool> g_traceRequested{false};  // a GX trace of the next frame
 std::atomic<uint64_t> g_controllersAt{0};  // ms: the controller screen from then on (0: not asked)
 std::atomic<uint64_t> g_shotAt{0};          // ms: a screenshot of the first frame after it (0: none)
@@ -1783,10 +1789,10 @@ extern "C" bool WiinxPortMenuFpsCounter() { return g_fpsMode.load(std::memory_or
 // GPU more than 5 ms each, to the smallest at once above 10 ms; a step up
 // after three calm seconds, twenty seconds after the last change at the
 // earliest. A step up that falls back within ten seconds doubles that hold (to
-// 80 s at most): run 23 bounced 75-100% every few seconds. No step below 75%:
+// 80 s at most): run 23 bounced 75-100% every few seconds. 65% is the floor:
 // 55% was blurry, and a screen with little to draw stayed there for over a
-// minute (testing run 37).
-constexpr int kDynamicSteps[] = {100, 85, 75};
+// minute (testing run 37); 65% only after 75% still waited (build 50).
+constexpr int kDynamicSteps[] = {100, 85, 75, 65};
 std::atomic<int> g_dynamicStep{0};
 int g_dynamicCalm = 0;
 constexpr uint64_t kDynamicHoldMs = 20000, kDynamicHoldMostMs = 80000;
@@ -1811,7 +1817,9 @@ void UpdateDynamicResolution(uint32_t gpuWaitUsPerPresent) {
             if (g_dynamicRaisedAt != 0 && now - g_dynamicRaisedAt < 10000) {
                 g_dynamicHoldMs = std::min(g_dynamicHoldMs * 2, kDynamicHoldMostMs);
             }
-            step = gpuWaitUsPerPresent > 10000 ? last : step + 1;
+            // (a heavy wait: to 75% at once; 65%, the last step, only when 75% still waits - the
+            // GPU at 460 MHz, run 40: 75% and 85% took turns, a step too few)
+            step = gpuWaitUsPerPresent > 10000 ? std::max(step + 1, std::min(2, last)) : step + 1;
         }
     } else if (gpuWaitUsPerPresent < 2000 && step > 0) {
         if (++g_dynamicCalm >= 3 && now - g_dynamicChangedAt >= g_dynamicHoldMs) {
@@ -1993,7 +2001,9 @@ extern "C" uint32_t WiinxPortMenuGraphicsOptions() {
            (get(kGfxFastTextures) & 1u) << 8 | (get(kGfxAntiAlias) & 1u) << 9 | (sharpen & 3u) << 10 | fsr << 12 |
            1u << 13 |  // (bit 13: the draw pipe, always on since build 40)
            (get(kGfxCustomTextures) & 1u) << 14 | (get(kGfxPrefetch) & 1u) << 15 |
-           (get(kGfxWidescreen) == 0 ? 1u : 0u) << 17;   // (17: widescreen hack, a wider 3D view)
+           (get(kGfxWidescreen) == 0 ? 1u : 0u) << 17 |  // (17: widescreen hack, a wider 3D view)
+           (get(kGfxGlow) & 1u) << 18 |                  // (18: no glow layer)
+           (get(kGfxFog) & 1u) << 19;                    // (19: no fog)
 }
 
 extern "C" bool WiinxPortMenuScreenshotRequested() {
