@@ -20,10 +20,24 @@ index 9bc3159..0568b5e 100644
  
  # ---------------------------------------------------------------------------
 diff --git a/cmake/game/CMakeLists.txt b/cmake/game/CMakeLists.txt
-index d191bf5..98e984a 100644
+index d191bf5..8ec863a 100644
 --- a/cmake/game/CMakeLists.txt
 +++ b/cmake/game/CMakeLists.txt
-@@ -204,7 +204,7 @@ if (TARGET mkw_base_shared)
+@@ -24,6 +24,13 @@ endif ()
+ 
+ project(wiinx-game LANGUAGES C CXX ASM)
+ 
++# The runtime at -O3 too (devkitA64's Release is -O2): the render threads' vertex
++# conversion and command parsing are loops GCC vectorises at -O3 only, and in a
++# crowded battle all three of a game's cores are busy (basara2-nx run 43). The
++# translated shards have their own flags (WIINX_SHARD_FLAGS, -O3 already).
++string(REPLACE "-O2" "-O3" CMAKE_CXX_FLAGS_RELEASE "${CMAKE_CXX_FLAGS_RELEASE}")
++string(REPLACE "-O2" "-O3" CMAKE_C_FLAGS_RELEASE "${CMAKE_C_FLAGS_RELEASE}")
++
+ if (NOT CMAKE_SYSTEM_NAME STREQUAL "NintendoSwitch")
+     message(FATAL_ERROR
+         "libdol-nx builds for Nintendo Switch. Configure with:\n"
+@@ -204,7 +211,7 @@ if (TARGET mkw_base_shared)
      # flags win, and a reconfigure rebuilds only these objects.
      # WIINX_SHARD_FLAGS: "-O0 -g0" on a phone for quick iteration (the shards
      # already built that way are kept), the default for a game to play
@@ -32,7 +46,7 @@ index d191bf5..98e984a 100644
      separate_arguments(_wiinx_shard_flags UNIX_COMMAND "${WIINX_SHARD_FLAGS}")
      target_compile_options(mkw_base_shared PRIVATE ${_wiinx_shard_flags})
  endif ()
-@@ -258,6 +258,20 @@ if (TARGET WiiCompiled)
+@@ -258,6 +265,20 @@ if (TARGET WiiCompiled)
      # shader compiler overflows the default.
      target_link_libraries(WiiCompiled PRIVATE -Wl,--wrap=pthread_create)
  
@@ -53,7 +67,7 @@ index d191bf5..98e984a 100644
      # The folder the game is copied to on the SD card names it, so the runtime
      # finds its own config, disc, caches and logs.
  
-@@ -317,6 +331,17 @@ if (TARGET WiiCompiled)
+@@ -317,6 +338,17 @@ if (TARGET WiiCompiled)
          if (_wiinx_nro MATCHES "(^|\n)[ \t]*version[ \t]*=[ \t]*([^\r\n#]+)")
              string(STRIP "${CMAKE_MATCH_2}" _wiinx_version)
          endif ()
@@ -2205,10 +2219,22 @@ index 0000000..53a9a6d
 +
 +}  // namespace custom_textures
 diff --git a/src/platform/gpu/dk.h b/src/platform/gpu/dk.h
-index 61e47aa..e30847d 100644
+index 61e47aa..eeab363 100644
 --- a/src/platform/gpu/dk.h
 +++ b/src/platform/gpu/dk.h
-@@ -216,6 +216,19 @@ void efb_copy(uint32_t address, uint32_t width, uint32_t height, const Texture&
+@@ -198,6 +198,11 @@ void bind(const PipelineState& state);
+ // layout (vertex_stream.hpp): draws merged into one (gx_native_switch.cpp).
+ // With `indices` (indexCount of them), the vertices drawn by index: merged
+ // strips, fans and quads are one triangle list that way.
++// draw_converted with the vertices written straight into the GPU's staging
++// memory by `fill` (count * kVertexFloats floats): no converted copy in between
++bool draw_filled(const wiinx::gx::State& state, uint8_t gxPrimitive, uint32_t count, uint32_t width, uint32_t height,
++                 const wiinx::gx::CommandProcessor::Memory& memory, const uint32_t* indices, uint32_t indexCount,
++                 const std::function<void(float*)>& fill);
+ bool draw_converted(const wiinx::gx::State& state, uint8_t gxPrimitive, const float* vertices, uint32_t count,
+                     uint32_t width, uint32_t height, const wiinx::gx::CommandProcessor::Memory& memory,
+                     const uint32_t* indices = nullptr, uint32_t indexCount = 0);
+@@ -216,6 +221,19 @@ void efb_copy(uint32_t address, uint32_t width, uint32_t height, const Texture&
                TextureView& depthView, const DkImageRect& source, const wiinx::gx::CommandProcessor::Memory& memory,
                uint32_t format, bool opaque, const float taps[3], uint32_t lineStep);
  
@@ -2229,7 +2255,7 @@ index 61e47aa..e30847d 100644
  void gx_frame_done();
  // The next draw binds everything again, whatever changed: a new frame (its
 diff --git a/src/platform/gpu/dk_gx_renderer_switch.cpp b/src/platform/gpu/dk_gx_renderer_switch.cpp
-index 2a8d22c..b01ba4a 100644
+index 2a8d22c..f371f91 100644
 --- a/src/platform/gpu/dk_gx_renderer_switch.cpp
 +++ b/src/platform/gpu/dk_gx_renderer_switch.cpp
 @@ -9,8 +9,18 @@
@@ -2291,9 +2317,7 @@ index 2a8d22c..b01ba4a 100644
 -  const size_t step = size / 4096 + 1;
 -  for (size_t i = 0; i < size; i += step) {
 -    h = mix(h, data[i]);
-+  if (size <= 16384) {
-+    return XXH64(data, size, size);
-   }
+-  }
 -  return h;
 -}
 -
@@ -2305,14 +2329,16 @@ index 2a8d22c..b01ba4a 100644
 -    uint64_t word;
 -    std::memcpy(&word, data + i, 8);
 -    h = mix(h, word);
++  if (size <= 16384) {
++    return XXH64(data, size, size);
+   }
+-  for (; i < size; ++i) {
+-    h = mix(h, data[i]);
 +  uint8_t picked[4096];
 +  const size_t step = (size - 64) / 63;
 +  for (size_t i = 0; i < 64; ++i) {
 +    std::memcpy(picked + i * 64, data + i * step, 64);
    }
--  for (; i < size; ++i) {
--    h = mix(h, data[i]);
--  }
 -  return h;
 +  return XXH64(picked, sizeof(picked), size);
  }
@@ -2987,8 +3013,42 @@ index 2a8d22c..b01ba4a 100644
      return false;
    }
    if (probing()) {
+@@ -1345,6 +1906,33 @@ bool draw_gx(const State& state, const Draw& draw, uint32_t width, uint32_t heig
+   return draw_staged(state, primitive, vertices, draw.count, width, height, memory, draw);
+ }
+ 
++bool draw_filled(const State& state, uint8_t gxPrimitive, uint32_t count, uint32_t width, uint32_t height,
++                 const CommandProcessor::Memory& memory, const uint32_t* indices, uint32_t indexCount,
++                 const std::function<void(float*)>& fill) {
++  DkPrimitive primitive;
++  if (count == 0 || !primitive_of(gxPrimitive, &primitive)) {
++    return false;
++  }
++  const uint32_t vertexBytes = count * static_cast<uint32_t>(kVertexFloats * sizeof(float));
++  Allocation staged = stage(vertexBytes, 16);
++  if (!staged) {
++    return false;
++  }
++  fill(static_cast<float*>(staged.cpu()));
++  Allocation stagedIndices;
++  if (indexCount != 0) {
++    stagedIndices = stage(indexCount * 4u, 16);
++    if (!stagedIndices) {
++      return false;
++    }
++    std::memcpy(stagedIndices.cpu(), indices, indexCount * 4u);
++  }
++  Draw draw;
++  draw.primitive = gxPrimitive;
++  draw.count = static_cast<uint16_t>(count > 0xFFFF ? 0xFFFF : count);
++  return draw_staged(state, primitive, staged, count, width, height, memory, draw, stagedIndices, indexCount);
++}
++
+ bool draw_converted(const State& state, uint8_t gxPrimitive, const float* vertices, uint32_t count, uint32_t width,
+                     uint32_t height, const CommandProcessor::Memory& memory, const uint32_t* indices,
+                     uint32_t indexCount) {
 diff --git a/src/platform/gpu/gx_native_switch.cpp b/src/platform/gpu/gx_native_switch.cpp
-index 7d88ab2..c651c70 100644
+index 7d88ab2..d900b5f 100644
 --- a/src/platform/gpu/gx_native_switch.cpp
 +++ b/src/platform/gpu/gx_native_switch.cpp
 @@ -12,6 +12,7 @@
@@ -2999,7 +3059,11 @@ index 7d88ab2..c651c70 100644
  #include <condition_variable>
  #include <cstring>
  #include <array>
-@@ -22,6 +23,8 @@
+@@ -19,9 +20,12 @@
+ #include <deque>
+ #include <mutex>
+ #include <thread>
++#include <unistd.h>
  #include <vector>
  
  void SwitchPinCurrentThread(int core) noexcept;  // (app/switch/switch_thread_stack.cpp)
@@ -3008,7 +3072,7 @@ index 7d88ab2..c651c70 100644
  extern "C" std::atomic<uint32_t> g_gxDecodeThreadHandle;  // (aurora_off_switch.cpp; read by app/main.cpp)
  
  // A game's own settings menu (switch/<game>/native), when it has one: weak, so
-@@ -37,8 +40,9 @@ struct WiinxOverlayImage {
+@@ -37,8 +41,9 @@ struct WiinxOverlayImage {
    const uint32_t* pixels;  // RGBA8, width * height, top row first
    uint32_t width, height;  // in the image's own pixels
    uint32_t version;        // changes whenever the pixels do
@@ -3019,7 +3083,7 @@ index 7d88ab2..c651c70 100644
  };
  struct WiinxRenderStats {
    uint32_t periodUs;        // what the numbers below cover
-@@ -52,7 +56,18 @@ struct WiinxRenderStats {
+@@ -52,7 +57,18 @@ struct WiinxRenderStats {
    uint32_t presents;        // screens presented
    uint32_t acquireWaitUs;   // render thread waiting for a screen image (display)
    uint32_t gpuWaitUs;       // render thread waiting for the GPU at a frame's end
@@ -3038,7 +3102,7 @@ index 7d88ab2..c651c70 100644
  extern "C" bool WiinxPortMenuFpsCounter() __attribute__((weak));
  extern "C" bool WiinxPortMenuEfbSize(uint32_t screenWidth, uint32_t screenHeight, uint32_t* width,
                                       uint32_t* height) __attribute__((weak));
-@@ -84,6 +99,12 @@ struct Timing {
+@@ -84,6 +100,12 @@ struct Timing {
    // and for the GPU at the frame's end (its fence); and how many presents
    uint64_t acquire = 0, frameDone = 0, presents = 0;
    uint64_t lists = 0, listBytes = 0;   // (render thread) display lists called
@@ -3051,7 +3115,7 @@ index 7d88ab2..c651c70 100644
    // (game thread; the FIFO counts only grow, written by it alone: a plain
    // load and store, as the gather pipe writes them a word at a time)
    std::atomic<uint64_t> fifoBytes{0}, fifoWrites{0}, drawDoneWait{0}, frameWait{0};
-@@ -106,6 +127,14 @@ struct AtomicTicks {
+@@ -106,6 +128,14 @@ struct AtomicTicks {
  // GX code reads CP array bases: cached MEM1/MEM2 first
  const uint8_t* guest_bytes(uint32_t address, uint32_t size) {
    const uint32_t physical = address & 0x1FFFFFFF;
@@ -3066,7 +3130,7 @@ index 7d88ab2..c651c70 100644
    for (const uint32_t base : {0x80000000u, 0xC0000000u, 0u}) {
      const uint32_t at = physical | base;
      if (physical != 0 && Memory::Contains(at, size)) {
-@@ -115,6 +144,113 @@ const uint8_t* guest_bytes(uint32_t address, uint32_t size) {
+@@ -115,6 +145,199 @@ const uint8_t* guest_bytes(uint32_t address, uint32_t size) {
    return nullptr;
  }
  
@@ -3083,10 +3147,86 @@ index 7d88ab2..c651c70 100644
 +// sees exactly the sequence the first used to. Anything else that touches the
 +// GPU - opening a pass, copying the EFB, presenting - first waits for the pipe
 +// to empty (pipe_drain), so nothing it does overlaps a draw.
++// A draw whose vertices are converted later, by the draw pipe's thread: the
++// parser (the render thread) was the busy one in a crowded battle - 90% of it,
++// the pipe 45% - and the conversion of the vertex streams was a fifth of its
++// time (testing run 40, build 51). What the conversion reads is copied here
++// (the plan, the stream's records into the batch's arena) or lives in the
++// game's memory: the arrays' windows. The game is told the GPU has reached a
++// point only once the pipe has converted and drawn everything up to it (see
++// WiinxGxRenderReached), so the game does not reuse those arrays before then.
++struct DeferredDraw {
++  wiinx::gx::FusedSource fused;  // (records: set from the arena when converted)
++  uint32_t plan = 0;             // index in the batch's plans
++  size_t record = 0;             // where the stream's records start in the arena
++  uint32_t first = 0, count = 0;  // the draw's vertices in the batch
++};
++void convert_deferred(float* vertices, const std::vector<DeferredDraw>& list,
++                      const std::vector<wiinx::gx::ConversionPlan>& plans, const std::vector<uint8_t>& arena) {
++  for (const DeferredDraw& d : list) {
++    wiinx::gx::FusedSource source = d.fused;
++    source.records = arena.data() + d.record;
++    wiinx::gx::ConvertVerticesFused(plans[d.plan], source, d.count,
++                                    vertices + static_cast<size_t>(d.first) * wiinx::gx::kVertexFloats);
++  }
++}
++
++// The batch's vertices straight into the GPU's staging memory: the draws
++// converted later a chunk at a time through a buffer that stays in the cache,
++// the ones converted when parsed copied from the job's. Converting all of a
++// batch into the job's buffer first and copying that - megabytes a frame, out
++// of the cache by the time they were copied - was the draw pipe's largest
++// single cost after the deferral moved the conversion there (run 43).
++void fill_vertices(float* out, const std::vector<float>& converted, uint32_t count,
++                   const std::vector<DeferredDraw>& list, const std::vector<wiinx::gx::ConversionPlan>& plans,
++                   const std::vector<uint8_t>& arena) {
++  constexpr uint32_t kChunk = 96;  // vertices: 12 KB of floats, inside the L1 cache
++  alignas(64) static thread_local float chunk[kChunk * wiinx::gx::kVertexFloats];
++  constexpr size_t kVertexBytes = wiinx::gx::kVertexFloats * sizeof(float);
++  uint32_t at = 0;  // vertices written so far
++  for (const DeferredDraw& d : list) {
++    if (d.first > at) {  // (converted when parsed)
++      std::memcpy(out + static_cast<size_t>(at) * wiinx::gx::kVertexFloats,
++                  converted.data() + static_cast<size_t>(at) * wiinx::gx::kVertexFloats, (d.first - at) * kVertexBytes);
++    }
++    wiinx::gx::FusedSource source = d.fused;
++    for (uint32_t done = 0; done < d.count; done += kChunk) {
++      const uint32_t n = d.count - done < kChunk ? d.count - done : kChunk;
++      source.records = arena.data() + d.record + static_cast<size_t>(done) * d.fused.streamSize;
++      wiinx::gx::ConvertVerticesFused(plans[d.plan], source, n, chunk);
++      std::memcpy(out + static_cast<size_t>(d.first + done) * wiinx::gx::kVertexFloats, chunk, n * kVertexBytes);
++    }
++    at = d.first + d.count;
++  }
++  if (count > at) {
++    std::memcpy(out + static_cast<size_t>(at) * wiinx::gx::kVertexFloats,
++                converted.data() + static_cast<size_t>(at) * wiinx::gx::kVertexFloats, (count - at) * kVertexBytes);
++  }
++}
++
++// (a file in the game's folder switches the deferral off: the way back if it
++// ever draws wrong)
++bool defer_enabled() {
++  static const bool on = access(WIINX_GAME_PATH("no_defer.txt"), F_OK) != 0;
++  return on;
++}
++
++// the render thread is asked to send the batch it holds (the game, waiting for
++// the pipe to have drawn what it was told), and says whether it holds a
++// deferred one; per packet run, the pipe's jobs that must be drawn for the
++// game to be told that packet is done (g_pipe.committed + the batch's)
++std::atomic<bool> g_flushWanted{false};
++std::atomic<bool> g_pendingBatch{false};
++constexpr size_t kPacketRing = 4096;
++std::atomic<uint64_t> g_packetJobs[kPacketRing];
++
 +struct DrawJob {
 +  wiinx::gx::State state;
 +  std::vector<float> vertices;
 +  std::vector<uint32_t> indices;
++  std::vector<DeferredDraw> deferred;
++  std::vector<wiinx::gx::ConversionPlan> plans;
++  std::vector<uint8_t> arena;
 +  uint32_t count = 0, width = 0, height = 0;
 +  uint8_t primitive = 0;
 +};
@@ -3103,6 +3243,7 @@ index 7d88ab2..c651c70 100644
 +  std::atomic<uint64_t> claimTicks{0};  // the parser waiting for a free slot
 +  std::atomic<uint64_t> fillTicks{0};   // the parser copying the state into a slot
 +  std::atomic<uint32_t> batches{0}, refused{0};
++  std::atomic<uint64_t> committed{0}, completed{0};  // jobs handed over, jobs drawn
 +} g_pipe;
 +
 +const wiinx::gx::CommandProcessor::Memory kGuestMemory = guest_bytes;
@@ -3128,12 +3269,20 @@ index 7d88ab2..c651c70 100644
 +    held.unlock();
 +    {
 +      const uint64_t start = armGetSystemTick();
-+      const bool drawn = dk::draw_converted(job.state, job.primitive, job.vertices.data(), job.count, job.width,
++      const bool drawn =
++          !job.deferred.empty()
++              ? dk::draw_filled(job.state, job.primitive, job.count, job.width, job.height, kGuestMemory,
++                                job.indices.data(), static_cast<uint32_t>(job.indices.size()),
++                                [&job](float* out) {
++                                  fill_vertices(out, job.vertices, job.count, job.deferred, job.plans, job.arena);
++                                })
++              : dk::draw_converted(job.state, job.primitive, job.vertices.data(), job.count, job.width,
 +                                            job.height, kGuestMemory, job.indices.data(),
 +                                            static_cast<uint32_t>(job.indices.size()));
 +      (drawn ? g_pipe.batches : g_pipe.refused).fetch_add(1, std::memory_order_relaxed);
 +      g_pipe.ticks.fetch_add(armGetSystemTick() - start, std::memory_order_relaxed);
 +    }
++    g_pipe.completed.fetch_add(1, std::memory_order_release);
 +    held.lock();
 +    g_pipe.head = (g_pipe.head + 1) % kPipeJobs;
 +    --g_pipe.queued;
@@ -3162,6 +3311,7 @@ index 7d88ab2..c651c70 100644
 +    std::lock_guard<std::mutex> held(g_pipe.lock);
 +    wake = g_pipe.waiting;
 +    ++g_pipe.queued;
++    g_pipe.committed.fetch_add(1, std::memory_order_release);
 +  }
 +  if (wake) {
 +    g_pipe.wake.notify_one();
@@ -3180,7 +3330,7 @@ index 7d88ab2..c651c70 100644
  struct Renderer;
  void snapshot(Renderer& r, uint32_t draw);  // (below)
  
-@@ -132,6 +268,7 @@ struct Renderer {
+@@ -132,6 +355,7 @@ struct Renderer {
    wiinx::gx::State state;
    wiinx::gx::CommandProcessor::Memory memory = guest_bytes;
    wiinx::gx::CommandProcessor processor{state, memory, [this](const wiinx::gx::Draw& d) { draw(d); }};
@@ -3188,7 +3338,7 @@ index 7d88ab2..c651c70 100644
    std::vector<uint8_t> pending;  // FIFO bytes not yet a whole packet
    bool passOpen = false;
    bool framePass = false;  // the open pass is begin_frame's, on the screen
-@@ -156,6 +293,7 @@ struct Renderer {
+@@ -156,6 +380,7 @@ struct Renderer {
    struct Xfb {
      uint32_t address = 0;
      dk::Texture image;
@@ -3196,7 +3346,7 @@ index 7d88ab2..c651c70 100644
      uint32_t width = 0, height = 0;
      uint32_t used = 0;  // when it was last copied into (for reuse)
    };
-@@ -184,6 +322,16 @@ struct Renderer {
+@@ -184,6 +409,16 @@ struct Renderer {
    uint16_t displayLeft = 0, displayTop = 0, displayWidth = 640, displayHeight = 480;
    dk::Texture depth;
    dk::TextureView depthView;
@@ -3213,7 +3363,17 @@ index 7d88ab2..c651c70 100644
  
    // Draws that share a state, merged into one: a menu makes thousands of tiny
    // draws a frame (a glyph, a button's corner) that differ only in their
-@@ -215,47 +363,65 @@ struct Renderer {
+@@ -201,6 +436,9 @@ struct Renderer {
+   struct Batch {
+     std::vector<float> vertices;
+     std::vector<uint32_t> indices;
++    std::vector<DeferredDraw> deferred;                // draws not converted yet (DeferredDraw)
++    std::vector<wiinx::gx::ConversionPlan> plans;      // their plans, each kept once while it stays the same
++    std::vector<uint8_t> arena;                        // their streams' records
+     uint32_t count = 0;      // vertices
+     uint8_t primitive = 0;   // the list it draws as: triangles, lines or points
+     uint64_t generation = 0;
+@@ -215,47 +453,65 @@ struct Renderer {
      }
    }
  
@@ -3294,7 +3454,17 @@ index 7d88ab2..c651c70 100644
        }
        break;
      }
-@@ -308,9 +474,25 @@ struct Renderer {
+@@ -299,6 +555,9 @@ struct Renderer {
+     }
+   }
+ 
++  // a batch held that will go to the pipe with vertices still to convert
++  bool pending_job() const { return !batch.deferred.empty() && !batch.indices.empty(); }
++
+   void send_batch() {
+     if (batch.count == 0) {
+       return;
+@@ -308,12 +567,37 @@ struct Renderer {
      }
      if (!batch.indices.empty()) {
        const Ticks timed{g_timing.gpu};
@@ -3308,6 +3478,9 @@ index 7d88ab2..c651c70 100644
 +        state.TakeDirty();  // (the copy has what changed since the batch before: this one starts clean)
 +        job.vertices.swap(batch.vertices);
 +        job.indices.swap(batch.indices);
++        job.deferred.swap(batch.deferred);
++        job.plans.swap(batch.plans);
++        job.arena.swap(batch.arena);
 +        job.count = batch.count;
 +        job.primitive = batch.primitive;
 +        job.width = width;
@@ -3316,6 +3489,9 @@ index 7d88ab2..c651c70 100644
 +        pipe_commit();
 +      } else {
 +        pipe_drain();  // (switched off with batches in flight)
++        convert_deferred(batch.vertices.data(), batch.deferred, batch.plans, batch.arena);
++        g_pipe.committed.fetch_add(1, std::memory_order_release);
++        g_pipe.completed.fetch_add(1, std::memory_order_release);
 +        (dk::draw_converted(state, batch.primitive, batch.vertices.data(), batch.count, width, height, memory,
 +                            batch.indices.data(), static_cast<uint32_t>(batch.indices.size()))
 +             ? counts.batches : counts.refused)++;
@@ -3323,7 +3499,13 @@ index 7d88ab2..c651c70 100644
      }
      batch.count = 0;
      batch.indices.clear();
-@@ -340,6 +522,12 @@ struct Renderer {
++    batch.deferred.clear();
++    batch.plans.clear();
++    batch.arena.clear();
+   }
+ 
+   // What split batches, by change (ChangeCause), counted flat until the
+@@ -340,6 +624,12 @@ struct Renderer {
    }
  
    void draw(const wiinx::gx::Draw& d) {
@@ -3336,12 +3518,28 @@ index 7d88ab2..c651c70 100644
      if (!passOpen) {
        // A frame's first draw opens it: the screen as the EFB, cleared as the
        // copy clear registers say (begin_frame). VI presents it at the copy.
-@@ -388,7 +576,11 @@ struct Renderer {
+@@ -388,7 +678,27 @@ struct Renderer {
      if (batch.vertices.size() < need) {
        batch.vertices.resize(need > batch.vertices.size() * 2 ? need : batch.vertices.size() * 2);
      }
 -    if (wiinx::gx::ConvertVertices(d.format, d.records, d.bytes, d.count, batch.vertices.data() + at) != d.count) {
-+    const size_t converted =
++    size_t converted;
++    if (d.fused && d.plan && d.plan->stride != 0 && d.fused->records && !trace && defer_enabled()) {
++      DeferredDraw item;
++      item.fused = *d.fused;
++      if (batch.plans.empty() || std::memcmp(&batch.plans.back(), d.plan, sizeof(wiinx::gx::ConversionPlan)) != 0) {
++        batch.plans.push_back(*d.plan);
++      }
++      item.plan = static_cast<uint32_t>(batch.plans.size() - 1);
++      item.record = batch.arena.size();
++      item.first = batch.count;
++      item.count = d.count;
++      const size_t streamBytes = d.fused->streamSize * d.count;
++      batch.arena.insert(batch.arena.end(), d.fused->records, d.fused->records + streamBytes);
++      batch.deferred.push_back(item);
++      converted = d.count;
++    } else
++    converted =
 +        d.fused ? wiinx::gx::ConvertVerticesFused(*d.plan, *d.fused, d.count, batch.vertices.data() + at)
 +        : d.plan ? wiinx::gx::ConvertVertices(*d.plan, d.records, d.bytes, d.count, batch.vertices.data() + at)
 +                 : wiinx::gx::ConvertVertices(d.format, d.records, d.bytes, d.count, batch.vertices.data() + at);
@@ -3349,7 +3547,7 @@ index 7d88ab2..c651c70 100644
        ++counts.refused;
        return;
      }
-@@ -419,8 +611,27 @@ Renderer& renderer() {
+@@ -419,8 +729,27 @@ Renderer& renderer() {
  
  } // namespace
  
@@ -3378,7 +3576,7 @@ index 7d88ab2..c651c70 100644
    return up;
  }
  
-@@ -660,11 +871,13 @@ void draw_overlay(Renderer& r) {
+@@ -660,11 +989,13 @@ void draw_overlay(Renderer& r) {
  
  // The game's own pictures over the finished frame (WiinxPortMenuOverlays): each
  // a texture written again only when its pixels change, put on the screen by the
@@ -3394,7 +3592,7 @@ index 7d88ab2..c651c70 100644
      uint32_t version = 0;
      bool written = false;
    };
-@@ -683,6 +896,7 @@ void draw_port_overlays(Renderer& r) {
+@@ -683,6 +1014,7 @@ void draw_port_overlays(Renderer& r) {
      }
      if (!slot.texture.block || slot.texture.width != image.width || slot.texture.height != image.height) {
        if (slot.texture.block) {
@@ -3402,7 +3600,7 @@ index 7d88ab2..c651c70 100644
          dk::destroy(slot.texture);
        }
        slot.texture = dk::create_texture(DkImageFormat_RGBA8_Unorm, image.width, image.height);
-@@ -690,6 +904,7 @@ void draw_port_overlays(Renderer& r) {
+@@ -690,6 +1022,7 @@ void draw_port_overlays(Renderer& r) {
        if (!slot.texture.block) {
          continue;
        }
@@ -3410,7 +3608,7 @@ index 7d88ab2..c651c70 100644
      }
      if (!slot.written || slot.version != image.version) {
        dk::write_texture(slot.texture, 0, 0, 0, 0, image.width, image.height, image.pixels,
-@@ -697,6 +912,46 @@ void draw_port_overlays(Renderer& r) {
+@@ -697,6 +1030,46 @@ void draw_port_overlays(Renderer& r) {
        slot.version = image.version;
        slot.written = true;
      }
@@ -3457,7 +3655,7 @@ index 7d88ab2..c651c70 100644
      const uint32_t scale = std::max<uint32_t>(image.scale, 1);
      const int32_t x = std::max<int32_t>(image.x, 0), y = std::max<int32_t>(image.y, 0);
      const uint32_t width = std::min<uint32_t>(image.width * scale, r.screen->width - std::min<uint32_t>(x, r.screen->width));
-@@ -720,52 +975,59 @@ void draw_port_overlays(Renderer& r) {
+@@ -720,52 +1093,59 @@ void draw_port_overlays(Renderer& r) {
  void copy_display_now(uint32_t address, bool clear) {
    Renderer& r = renderer();
    flush_now();
@@ -3507,11 +3705,6 @@ index 7d88ab2..c651c70 100644
 -      xfb->address = address;
 +    if (!r.passOpen || !r.framePass) {
 +      return;
-+    }
-+    r.send_batch();
-+    pipe_drain();
-+    if (r.snapFrame) {
-+      snapshot(r, 99999);  // (the frame as finished)
      }
 -    xfb->used = ++r.copies;
 -    xfb->width = r.width;
@@ -3519,6 +3712,11 @@ index 7d88ab2..c651c70 100644
 -    if (x1 > x0 && y1 > y0 && xfb->image.block) {
 -      dk::copy_texture(r.efb, 0, DkImageRect{x0, y0, 0, x1 - x0, y1 - y0, 1}, xfb->image, 0,
 -                       DkImageRect{0, 0, 0, r.width, r.height, 1}, /*filter=*/true);
++    r.send_batch();
++    pipe_drain();
++    if (r.snapFrame) {
++      snapshot(r, 99999);  // (the frame as finished)
++    }
 +    dk::end_pass();
 +    // What the display copy takes (GXSetDispCopySrc) stretched over the whole
 +    // screen, as VI stretches the XFB: Mario Kart Wii draws 608x456 of the EFB,
@@ -3561,7 +3759,7 @@ index 7d88ab2..c651c70 100644
      }
    }
    r.clearNext = clear;
-@@ -831,6 +1093,8 @@ void copy_display_now(uint32_t address, bool clear) {
+@@ -831,6 +1211,8 @@ void copy_display_now(uint32_t address, bool clear) {
      static uint64_t last = armGetSystemTick();
      const uint64_t now = armGetSystemTick();
      const uint64_t cp = g_timing.cp, gpu = g_timing.gpu;
@@ -3570,7 +3768,7 @@ index 7d88ab2..c651c70 100644
      static uint64_t bytesBefore = 0, writesBefore = 0;
      const uint64_t bytes = g_timing.fifoBytes.load(std::memory_order_relaxed);
      const uint64_t writes = g_timing.fifoWrites.load(std::memory_order_relaxed);
-@@ -839,6 +1103,21 @@ void copy_display_now(uint32_t address, bool clear) {
+@@ -839,6 +1221,21 @@ void copy_display_now(uint32_t address, bool clear) {
              static_cast<unsigned long long>(g_timing.presents),
              static_cast<unsigned long long>(ticks_us(g_timing.acquire) / 1000),
              static_cast<unsigned long long>(ticks_us(g_timing.frameDone) / 1000));
@@ -3592,7 +3790,7 @@ index 7d88ab2..c651c70 100644
      // (the GPU draws are sent from inside the command processor's run: its own
      // share is the difference)
      dk::log("gx-native: time: last 60 frames in %llu ms; render thread busy %llu ms (commands %llu, GPU draws "
-@@ -869,6 +1148,7 @@ void copy_display_now(uint32_t address, bool clear) {
+@@ -869,6 +1266,7 @@ void copy_display_now(uint32_t address, bool clear) {
        stats.presents = static_cast<uint32_t>(g_timing.presents);
        stats.acquireWaitUs = static_cast<uint32_t>(ticks_us(g_timing.acquire));
        stats.gpuWaitUs = static_cast<uint32_t>(ticks_us(g_timing.frameDone));
@@ -3600,7 +3798,7 @@ index 7d88ab2..c651c70 100644
        WiinxPortMenuRenderStats(&stats);
      }
      last = now;
-@@ -877,6 +1157,8 @@ void copy_display_now(uint32_t address, bool clear) {
+@@ -877,6 +1275,8 @@ void copy_display_now(uint32_t address, bool clear) {
      g_timing.cp = g_timing.gpu = g_timing.busy = 0;
      g_timing.acquire = g_timing.frameDone = g_timing.presents = 0;
      g_timing.lists = g_timing.listBytes = 0;
@@ -3609,7 +3807,7 @@ index 7d88ab2..c651c70 100644
      std::fill(r.splits.begin(), r.splits.end(), 0u);
      total = {};
    }
-@@ -895,10 +1177,17 @@ void present_now(uint32_t address) {
+@@ -895,10 +1295,17 @@ void present_now(uint32_t address) {
    if (!initialize()) {
      return;
    }
@@ -3627,7 +3825,7 @@ index 7d88ab2..c651c70 100644
      dk::end_pass();
    }
    ++g_timing.presents;
-@@ -915,15 +1204,34 @@ void present_now(uint32_t address) {
+@@ -915,15 +1322,34 @@ void present_now(uint32_t address) {
      std::fclose(r.trace);
      r.trace = nullptr;
    }
@@ -3666,7 +3864,7 @@ index 7d88ab2..c651c70 100644
      // The game's own screenshot (WiinxPortMenuScreenshotRequested): the XFB
      // read back as drawn, before the frame counter and menu go over it. The
      // queue is waited for here, once - a hitch of a frame or two.
-@@ -953,9 +1261,13 @@ void present_now(uint32_t address) {
+@@ -953,9 +1379,13 @@ void present_now(uint32_t address) {
    }
    draw_overlay(r);
    draw_port_overlays(r);
@@ -3681,7 +3879,7 @@ index 7d88ab2..c651c70 100644
      dk::gx_frame_done();
    }
    r.screen = nullptr;
-@@ -989,6 +1301,7 @@ void snapshot(Renderer& r, uint32_t draw) {
+@@ -989,6 +1419,7 @@ void snapshot(Renderer& r, uint32_t draw) {
      return;
    }
    r.send_batch();
@@ -3689,7 +3887,7 @@ index 7d88ab2..c651c70 100644
    dk::end_pass();
    dk::Texture& image = r.snapTextures[r.snaps.size()];
    if (!image.block) {
-@@ -1027,6 +1340,9 @@ void copy_tex_now(uint32_t address, uint16_t left, uint16_t top, uint16_t srcWid
+@@ -1027,6 +1458,9 @@ void copy_tex_now(uint32_t address, uint16_t left, uint16_t top, uint16_t srcWid
                    uint16_t width, uint16_t height, bool clear, uint32_t format, const uint8_t* vfilter) {
    Renderer& r = renderer();
    flush_now();
@@ -3699,7 +3897,7 @@ index 7d88ab2..c651c70 100644
    if (!r.passOpen) {
      begin_frame();  // a copy of an EFB nothing was drawn into yet: its clear
    }
-@@ -1034,6 +1350,7 @@ void copy_tex_now(uint32_t address, uint16_t left, uint16_t top, uint16_t srcWid
+@@ -1034,6 +1468,7 @@ void copy_tex_now(uint32_t address, uint16_t left, uint16_t top, uint16_t srcWid
      return;
    }
    r.send_batch();  // what it copies includes every draw before it
@@ -3707,7 +3905,7 @@ index 7d88ab2..c651c70 100644
    // The copy reads what the pass drew, so the pass ends first, and reopens on
    // the same image afterwards - kept, or cleared as the copy asks.
    dk::end_pass();
-@@ -1138,6 +1455,8 @@ void copy_tex_now(uint32_t address, uint16_t left, uint16_t top, uint16_t srcWid
+@@ -1138,6 +1573,8 @@ void copy_tex_now(uint32_t address, uint16_t left, uint16_t top, uint16_t srcWid
  // what was being read. The frame's end lets one frame be in flight at most.
  constexpr bool kThreaded = true;
  constexpr bool kDrawDoneWaits = true;
@@ -3716,7 +3914,7 @@ index 7d88ab2..c651c70 100644
  
  namespace {
  struct Packet {
-@@ -1150,10 +1469,44 @@ struct Packet {
+@@ -1150,10 +1587,44 @@ struct Packet {
    uint8_t vfilter[7] = {};
  };
  
@@ -3762,7 +3960,7 @@ index 7d88ab2..c651c70 100644
    std::vector<std::vector<uint8_t>> spare;  // byte buffers handed back, for reuse
    bool busy = false;
    uint64_t framesQueued = 0, framesDone = 0;
-@@ -1164,6 +1517,10 @@ struct RenderThread {
+@@ -1164,6 +1635,10 @@ struct RenderThread {
    uint32_t gameWaiting = 0;
    std::vector<uint8_t> pending;  // (game thread only) bytes not queued yet
    std::once_flag started;
@@ -3773,7 +3971,7 @@ index 7d88ab2..c651c70 100644
  } g_thread;
  
  void run(Packet& p) {
-@@ -1187,29 +1544,81 @@ void loop() {
+@@ -1187,29 +1662,108 @@ void loop() {
    std::unique_lock<std::mutex> held(g_thread.lock);
    for (;;) {
      g_thread.renderWaiting = true;
@@ -3781,7 +3979,9 @@ index 7d88ab2..c651c70 100644
 +    if (WiinxPortMenuIdlePresent && WiinxPortMenuIdlePresent()) {
 +      // (the game presents nothing while it loads: its splash and loading
 +      // bar are presented here, thirty times a second, so the bar moves)
-+      if (!g_thread.wake.wait_for(held, std::chrono::milliseconds(33), [] { return !g_thread.queue.empty(); })) {
++      if (!g_thread.wake.wait_for(held, std::chrono::milliseconds(33), [] {
++            return !g_thread.queue.empty() || g_flushWanted.load(std::memory_order_acquire);
++          })) {
 +        g_thread.renderWaiting = false;
 +        held.unlock();
 +        present_now(renderer().lastShown);
@@ -3789,11 +3989,25 @@ index 7d88ab2..c651c70 100644
 +        continue;
 +      }
 +    } else {
-+      g_thread.wake.wait(held, [] { return !g_thread.queue.empty(); });
++      g_thread.wake.wait(held, [] { return !g_thread.queue.empty() || g_flushWanted.load(std::memory_order_acquire); });
 +    }
      g_thread.renderWaiting = false;
 -    Packet p = std::move(g_thread.queue.front());
 -    g_thread.queue.pop_front();
++    if (g_thread.queue.empty()) {
++      // woken to send the batch it holds (a game waiting for the pipe): nothing else to run
++      g_flushWanted.store(false, std::memory_order_release);
++      g_thread.busy = true;
++      held.unlock();
++      renderer().send_batch();
++      g_pendingBatch.store(false, std::memory_order_release);
++      held.lock();
++      g_thread.busy = false;
++      if (g_thread.gameWaiting != 0) {
++        g_thread.idle.notify_all();
++      }
++      continue;
++    }
 +    // Up to kTake packets out of the queue under one lock, run one after the
 +    // other, and their bookkeeping under one lock again: the game thread takes
 +    // that lock for every packet it queues, hundreds a frame, and the render
@@ -3832,8 +4046,19 @@ index 7d88ab2..c651c70 100644
 +      if (p.kind == Packet::Kind::EndFrame) {
 +        frameEnded = true;
 +      }
++      // what the pipe must have drawn before this packet counts as done to the
++      // game: the jobs sent so far, and the batch held if it will be one
++      const uint64_t index = g_thread.done.load(std::memory_order_relaxed);
++      g_packetJobs[index % kPacketRing].store(
++          g_pipe.committed.load(std::memory_order_relaxed) + (r.pending_job() ? 1u : 0u), std::memory_order_relaxed);
 +      g_thread.done.fetch_add(1, std::memory_order_release);
++    }
++    bool flushed = false;
++    if (g_flushWanted.exchange(false, std::memory_order_acq_rel)) {
++      r.send_batch();
++      flushed = true;
      }
++    g_pendingBatch.store(r.pending_job(), std::memory_order_release);
      held.lock();
      g_thread.busy = false;
 -    if (p.kind == Packet::Kind::EndFrame) {
@@ -3861,11 +4086,11 @@ index 7d88ab2..c651c70 100644
 +      }
      }
 -    if (g_thread.queue.empty() || p.kind == Packet::Kind::EndFrame) {
-+    if (g_thread.queue.empty() || frameEnded) {
++    if (g_thread.queue.empty() || frameEnded || flushed) {
        if (g_thread.gameWaiting != 0) {
          g_thread.idle.notify_all();
        }
-@@ -1217,13 +1626,20 @@ void loop() {
+@@ -1217,13 +1771,20 @@ void loop() {
    }
  }
  
@@ -3888,7 +4113,7 @@ index 7d88ab2..c651c70 100644
      wake = g_thread.renderWaiting;
    }
    // (a render thread not asleep looks at the queue again before it sleeps:
-@@ -1234,7 +1650,23 @@ void push(Packet&& p) {
+@@ -1234,7 +1795,23 @@ void push(Packet&& p) {
  }
  
  // what the game thread wrote since the last packet, as a packet
@@ -3912,7 +4137,7 @@ index 7d88ab2..c651c70 100644
    if (g_thread.pending.empty()) {
      return;
    }
-@@ -1269,6 +1701,20 @@ extern "C" bool WiinxGxRenderIdle() {
+@@ -1269,12 +1846,61 @@ extern "C" bool WiinxGxRenderIdle() {
    return g_thread.queue.empty() && !g_thread.busy;
  }
  
@@ -3927,13 +4152,55 @@ index 7d88ab2..c651c70 100644
 +  return kThreaded ? g_thread.pushed.load(std::memory_order_relaxed) : 0;
 +}
 +extern "C" bool WiinxGxRenderReached(uint64_t mark) {
-+  return !kThreaded || g_thread.done.load(std::memory_order_acquire) >= mark;
++  if (!kThreaded) {
++    return true;
++  }
++  if (g_thread.done.load(std::memory_order_acquire) < mark) {
++    return false;
++  }
++  if (mark == 0) {
++    return true;
++  }
++  // the render thread has run those packets; the GPU has reached them once the
++  // pipe has converted and drawn what they made (the arrays the vertices come
++  // from are the game's to reuse from then on)
++  const uint64_t need = g_packetJobs[(mark - 1) % kPacketRing].load(std::memory_order_relaxed);
++  if (g_pipe.completed.load(std::memory_order_acquire) >= need) {
++    return true;
++  }
++  if (g_pipe.committed.load(std::memory_order_acquire) < need) {
++    // (the batch is still held by the render thread: have it sent)
++    {
++      std::lock_guard<std::mutex> held(g_thread.lock);
++      g_flushWanted.store(true, std::memory_order_release);
++    }
++    g_thread.wake.notify_one();
++  }
++  return false;
 +}
 +
  namespace {
  void wait_idle() {
    std::unique_lock<std::mutex> held(g_thread.lock);
-@@ -1285,8 +1731,24 @@ void write(const uint8_t* data, size_t size) {
+   ++g_thread.gameWaiting;
+-  g_thread.idle.wait(held, [] { return g_thread.queue.empty() && !g_thread.busy; });
++  for (;;) {
++    g_thread.idle.wait(held, [] { return g_thread.queue.empty() && !g_thread.busy; });
++    if (!g_pendingBatch.load(std::memory_order_acquire)) {
++      break;
++    }
++    // (a batch the render thread holds, its vertices not converted yet: sent)
++    g_flushWanted.store(true, std::memory_order_release);
++    g_thread.wake.notify_one();
++    g_thread.idle.wait(held, [] { return !g_flushWanted.load(std::memory_order_acquire); });
++  }
+   --g_thread.gameWaiting;
++  held.unlock();
++  pipe_drain();
+ }
+ }  // namespace
+ 
+@@ -1285,8 +1911,24 @@ void write(const uint8_t* data, size_t size) {
    }
    g_timing.fifoBytes.store(g_timing.fifoBytes.load(std::memory_order_relaxed) + size, std::memory_order_relaxed);
    g_timing.fifoWrites.store(g_timing.fifoWrites.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
@@ -3960,7 +4227,7 @@ index 7d88ab2..c651c70 100644
      push_bytes();
    }
  }
-@@ -1387,12 +1849,18 @@ void end_frame(uint32_t xfb) {
+@@ -1387,12 +2029,18 @@ void end_frame(uint32_t xfb) {
    p.kind = Packet::Kind::EndFrame;
    p.a = xfb;
    push(std::move(p));
@@ -3981,7 +4248,7 @@ index 7d88ab2..c651c70 100644
    --g_thread.gameWaiting;
  }
  
-@@ -1400,8 +1868,10 @@ wiinx::gx::State& state() { return renderer().state; }
+@@ -1400,8 +2048,10 @@ wiinx::gx::State& state() { return renderer().state; }
  
  Counts take_counts() {
    Renderer& r = renderer();

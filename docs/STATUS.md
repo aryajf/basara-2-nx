@@ -1294,3 +1294,12 @@ Build 52:
   `convert_deferred` di `pipe_loop`. `WiinxGxRenderReached` kini menunggu pipe selesai (`g_packetJobs`, `g_pipe.committed/
   completed`), `wait_idle` meminta R1 mengirim batch yang ditahan (`g_flushWanted`, `g_pendingBatch`). File
   `sdmc:/switch/basara2-nx/no_defer.txt` mematikan penundaan. Belum diuji di konsol.
+
+## Run 43 (build 52) dan build 53 (v0.2.2, NRO diganti lagi)
+
+Run 43: health bar menempel di kepala (widescreen build 50 berhasil, dikonfirmasi pemain). Pertarungan 43-49 fps: game thread
+96-100%, R1 91-98%, R2 menggambar 780-900 ms per 60 frame dan R1 menunggu slot 310-360 ms: konversi yang ditunda
+memindahkan leher botol ke R2. Profil otomatis merekam film (tidak ada profil pertarungan).
+Build 53 (translate dan build bersih): runtime -O3 (`cmake/game/CMakeLists.txt`, sebelumnya -O2), `dk::draw_filled`
++ `fill_vertices`: R2 mengonversi 96 vertex sekali jalan ke buffer kecil (L1) lalu menyalinnya ke staging GPU, tanpa
+buffer batch besar di antaranya. Belum diuji di konsol.
