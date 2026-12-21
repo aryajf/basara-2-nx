@@ -1824,6 +1824,149 @@ index 5edb72b..4e9a354 100644
                    static_cast<int>(g_audioPeak.exchange(0, std::memory_order_relaxed)));
      SwitchBootLogExternal(line);
  }
+diff --git a/src/platform/fs/dvd.cpp b/src/platform/fs/dvd.cpp
+index 271671f..4f5f274 100644
+--- a/src/platform/fs/dvd.cpp
++++ b/src/platform/fs/dvd.cpp
+@@ -13,11 +13,13 @@ extern "C" void GxNotifyGuestRamDmaWrite(uint32_t addr, uint32_t size);
+ #include "ppc_runtime.h"
+ #include "recomp_mod_loader.h"
+ #include "runtime_config.h"
++#include "switch_layout.h"
+ #include "runtime_log.h"
+ #include "../os/os_internal.h"
+ #include "runtime_product.h"
+ 
+ #include <cstdint>
++#include <unistd.h>
+ #include <cstdlib>
+ #include <atomic>
+ #include <cstdio>
+@@ -305,7 +307,22 @@ static int32_t DvdReadFatal(uint32_t fileInfoPtr,
+ // wakes, as the drive's interrupt would have done.
+ // (off while a hang between menus is narrowed down: the dirty-state fix is
+ // tested alone first)
+-constexpr bool kDvdAsync = false;
++// Off unless the player asks: sdmc:/switch/basara2-nx/dvd_async.txt (any
++// content) switches it on, for a console that freezes for seconds where the
++// game loads (the sync read blocks the game thread for the whole read; the
++// player's OLED: 3.7-4.4 s at a battle's start, testing run 48). Nothing else
++// has run it since it was written (nx-mod shipped it off, "while a hang between
++// menus is narrowed down"), so it is a choice, not a default.
++bool DvdAsyncEnabled() {
++    static const bool on = [] {
++#if defined(__SWITCH__)
++        return access(WIINX_GAME_PATH("dvd_async.txt"), F_OK) == 0;
++#else
++        return false;
++#endif
++    }();
++    return on;
++}
+ constexpr size_t kDvdOpenFiles = 8;
+ 
+ struct DvdJob {
+@@ -416,10 +433,65 @@ void DvdSubmit(std::unique_ptr<DvdJob> job) {
+     g_dvdWorker.wake.notify_one();
+ }
+ 
++// A read on the calling thread, with what the worker's reads have: the files
++// kept open (ReadExact opened, measured and closed the file for every read, a
++// round trip to the card each), and counted - every ten seconds the log says
++// how many reads, how many bytes and how long the game thread waited, and the
++// slowest read, so a freeze at a load can be told from the card or the game.
++bool HostReadTimed(const std::filesystem::path& path, uint64_t offset, uint32_t length,
++                   std::vector<uint8_t>& destination, DvdReadContract::HostReadFailure& failure) {
++    static std::atomic<uint64_t> windowStart{0};
++    static uint64_t reads = 0, bytes = 0, ticks = 0, slowTicks = 0, slowOffset = 0;
++    static uint32_t slowLength = 0;
++    static std::string slowPath;
++    const uint64_t start = armGetSystemTick();
++    DvdJob job;
++    job.path = path;
++    job.offset = offset;
++    job.length = length;
++    const bool ok = DvdWorkerRead(job);
++    const uint64_t spent = armGetSystemTick() - start;
++    if (ok) {
++        destination = std::move(job.data);
++        failure = DvdReadContract::HostReadFailure::None;
++    } else {
++        failure = job.failure;
++    }
++#if defined(__SWITCH__)
++    ++reads;
++    bytes += length;
++    ticks += spent;
++    if (spent > slowTicks) {
++        slowTicks = spent;
++        slowOffset = offset;
++        slowLength = length;
++        slowPath = path.filename().string();
++    }
++    const uint64_t now = start + spent;
++    if (windowStart.load(std::memory_order_relaxed) == 0) {
++        windowStart.store(now, std::memory_order_relaxed);
++    } else if (now - windowStart.load(std::memory_order_relaxed) >= 192000000ull) {  // 10 s of the 19.2 MHz clock
++        const uint64_t ms = ticks * 1000ull / 19200000ull, slowMs = slowTicks * 1000ull / 19200000ull;
++        if (ms >= 20 || slowMs >= 100) {
++            char line[256];
++            std::snprintf(line, sizeof(line), "[dvd] last 10 s: %llu reads, %llu KB, %llu ms in them; slowest %llu ms: %s +0x%llx len %u",
++                          static_cast<unsigned long long>(reads), static_cast<unsigned long long>(bytes / 1024),
++                          static_cast<unsigned long long>(ms), static_cast<unsigned long long>(slowMs), slowPath.c_str(),
++                          static_cast<unsigned long long>(slowOffset), slowLength);
++            SwitchBootLogExternal(line);
++        }
++        reads = bytes = ticks = slowTicks = slowOffset = 0;
++        slowLength = 0;
++        windowStart.store(now, std::memory_order_relaxed);
++    }
++#endif
++    return ok;
++}
++
+ // Async reads only once guest threads exist: before the scheduler runs there
+ // is nothing to sleep on, and nothing to deliver at.
+ bool DvdAsyncReady() {
+-    return kDvdAsync && TryGetCpuContext() != nullptr && Memory::Read32(0x800000E4u) != 0;
++    return DvdAsyncEnabled() && TryGetCpuContext() != nullptr && Memory::Read32(0x800000E4u) != 0;
+ }
+ 
+ // Set while finished reads are delivered: their callbacks run there, and a
+@@ -1454,11 +1526,11 @@ extern "C" int32_t DVD__ReadAbsAsyncPrio_HLE_801628cc(uint32_t cmdBlockPtr,
+         } else {
+             std::vector<uint8_t> tempBuf;
+             DvdReadContract::HostReadFailure failure;
+-            if (!DvdReadContract::ReadExact(readInfo.entry->hostPath,
+-                                            readInfo.fileOffset,
+-                                            readInfo.readLength,
+-                                            tempBuf,
+-                                            failure)) {
++            if (!HostReadTimed(readInfo.entry->hostPath,
++                               readInfo.fileOffset,
++                               readInfo.readLength,
++                               tempBuf,
++                               failure)) {
+                 bytesRead = DvdReadFatal(cmdBlockPtr, HostPathText(readInfo.entry->hostPath),
+                                          readInfo.fileOffset, readInfo.readLength,
+                                          DvdReadContract::Describe(failure));
+@@ -1574,11 +1646,11 @@ extern "C" int32_t DVDLowRead_80166330(uint32_t buffer, uint32_t length, uint32_
+ 
+     std::vector<uint8_t> tempBuf;
+     DvdReadContract::HostReadFailure failure;
+-    if (!DvdReadContract::ReadExact(readInfo.entry->hostPath,
+-                                    readInfo.fileOffset,
+-                                    readInfo.readLength,
+-                                    tempBuf,
+-                                    failure)) {
++    if (!HostReadTimed(readInfo.entry->hostPath,
++                       readInfo.fileOffset,
++                       readInfo.readLength,
++                       tempBuf,
++                       failure)) {
+         ReportDvdReadError(HostPathText(readInfo.entry->hostPath), readInfo.fileOffset,
+                            readInfo.readLength, DvdReadContract::Describe(failure));
+         return finish(false);
 diff --git a/src/platform/gpu/aurora_off_switch.cpp b/src/platform/gpu/aurora_off_switch.cpp
 index a8f923d..dcb1a1b 100644
 --- a/src/platform/gpu/aurora_off_switch.cpp

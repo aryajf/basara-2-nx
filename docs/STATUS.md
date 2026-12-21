@@ -1354,3 +1354,15 @@ Run 47: dengan FPS cap 30 satu jendela 60 frame = 1,57 s dengan 30 frame tidak d
 ("belasan"). Thread game tidur 3% (~97% sibuk) = pembatas bahkan di 1581 MHz; profil datar (skinning 5%, write_word 2,3%,
 reverb 1,5-3%, SDK GX ~8% tersebar). Build 59: mode 2 (cap 30) hanya melewati frame bila game lebih cepat dari ~52 fps
 (`kCapSkipBelowUs` 19 ms antar akhir frame) atau render berat; game yang tak sampai 60 ditampilkan apa adanya. Belum diuji.
+
+## Run 48 (OLED) dan build 60 (v0.2.3 diganti lagi)
+
+Run 48: dua macam hentian. (1) 85 s dan 319 s: 60 frame dalam 3,7-4,4 s dengan render thread nyaris diam (busy 422-721 ms),
+pipe tidur 3,4-3,7 s, `[wd] same 8s` di 79 s: thread game terblokir, paling cocok pembacaan disk sinkron di thread game
+(`kDvdAsync` = false sejak nx-mod; `DvdReadContract::ReadExact` membuka+mengukur+menutup file tiap baca) saat stage dimuat.
+Belum terbukti: tidak ada pencatatan waktu baca. (2) 392 s dan 397 s: `display copies` 1040-1237 ms, GPU 344-370 ms di akhir frame,
+dynamic res turun ke 70%: GPU sesaat berat. Tidak ada pesan "GPU has not finished a frame" (diagnostik build 56): tidak ada
+GPU hang. Tidak ada `crash_*` (tidak sampai 8 s).
+Build 60: resolusi dinamis 100/90/80 (lantai 80%); `HostReadTimed` di `dvd.cpp` (file tetap terbuka lewat cache `DvdWorkerRead`)
+dan baris `[dvd] last 10 s: N reads, X KB, Y ms in them; slowest ...` di boot.log; DVD async eksperimental hanya bila
+`sdmc:/switch/basara2-nx/dvd_async.txt` ada. Belum diuji.
