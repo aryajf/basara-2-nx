@@ -1377,3 +1377,10 @@ Lock-on butuh peta struktur musuh. Dump lama (Switch lain, mem1.bin saat pertemp
 Build 61: menu GAME, "Save memory dump (debug)": `WiinxWriteMemoryDump` (main.cpp) menulis `dump<n>.txt` (registers) dan
 `dump<n>.bin` (+ `.mem2`) di folder `logs/base_*`, maksimal 3 per run (150 MB tiap dump). Rencana: dua dump di pertempuran
 (pemain pindah) + screenshot yang sama dan nama jenderal di layar, lalu bandingkan untuk menemukan daftar musuh, posisi, HP, flag jenderal.
+
+## Build 62 = v0.2.3 (dibuat ulang)
+
+Atas permintaan pemain: rilis v0.2.3 lama (build 55-61) dihapus dan kode dikembalikan ke isi v0.2.2 (build 54: commit 01569cd),
+ditambah hanya menu GAME "Save memory dump (debug)" (`WiinxWriteMemoryDump`, riset lock-on musuh). Perubahan yang dibuang
+(frameskip Auto/FPS cap yang diperbaiki, diagnostik freeze, resolusi 80%, FIFO/skinning, bacaan disk, DVD async) ada di riwayat git
+sebelum commit "v0.2.3: ..." dan di WSL ~/nx/backup_v023. NRO: SHA-256 4f2663bc...7960. Belum diuji.

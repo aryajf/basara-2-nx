@@ -1811,11 +1811,10 @@ extern "C" bool WiinxPortMenuFpsCounter() { return g_fpsMode.load(std::memory_or
 // GPU more than 5 ms each, to the smallest at once above 10 ms; a step up
 // after three calm seconds, twenty seconds after the last change at the
 // earliest. A step up that falls back within ten seconds doubles that hold (to
-// 80 s at most): run 23 bounced 75-100% every few seconds. 80% is the floor (the
-// player's choice, v0.2.3, after trying 70%: not sharper than that; 65% was too blurry, build 50):
+// 80 s at most): run 23 bounced 75-100% every few seconds. 85% is the floor (build 51):
 // 55% was blurry, and a screen with little to draw stayed there for over a
 // minute (testing run 37), and 65% (build 50) was blurry on a 460 MHz GPU: speed comes from the code.
-constexpr int kDynamicSteps[] = {100, 90, 80};
+constexpr int kDynamicSteps[] = {100, 90, 85};
 std::atomic<int> g_dynamicStep{0};
 int g_dynamicCalm = 0;
 constexpr uint64_t kDynamicHoldMs = 20000, kDynamicHoldMostMs = 80000;
@@ -1840,7 +1839,7 @@ void UpdateDynamicResolution(uint32_t gpuWaitUsPerPresent) {
             if (g_dynamicRaisedAt != 0 && now - g_dynamicRaisedAt < 10000) {
                 g_dynamicHoldMs = std::min(g_dynamicHoldMs * 2, kDynamicHoldMostMs);
             }
-            // (a heavy wait: to the floor, 80%, at once)
+            // (a heavy wait: to the floor at once)
             step = gpuWaitUsPerPresent > 10000 ? std::max(step + 1, std::min(2, last)) : step + 1;
         }
     } else if (gpuWaitUsPerPresent < 2000 && step > 0) {

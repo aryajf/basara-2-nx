@@ -100,7 +100,7 @@ index be93fb4..248d6f9 100644
  
  # The console's own modules. What is here is what both machines have; the
 diff --git a/include/wiinx/format/gx/command.hpp b/include/wiinx/format/gx/command.hpp
-index 438c68d..2ccdf7e 100644
+index 438c68d..7a2c3fb 100644
 --- a/include/wiinx/format/gx/command.hpp
 +++ b/include/wiinx/format/gx/command.hpp
 @@ -36,8 +36,15 @@ struct Draw {
@@ -130,17 +130,10 @@ index 438c68d..2ccdf7e 100644
      using ChangeFn = std::function<void()>;
      void SetBeforeChange(ChangeFn change) { mBeforeChange = std::move(change); }
      // what the change about to happen is, while the hook runs: kind << 16 |
-@@ -67,6 +78,21 @@ class CommandProcessor {
+@@ -67,6 +78,14 @@ class CommandProcessor {
      // from array 12..15), for counting what splits batches
      std::uint32_t ChangeCause() const { return mChangeCause; }
  
-+    // changes whenever the vertex layouts (and the plans in them) may have: a
-+    // plan seen at one epoch from one table is the same until it moves
-+    std::uint32_t LayoutEpoch() const { return mLayoutEpoch; }
-+    // inside a display list called from the stream: its records are the game's
-+    // memory, which stays as it is until the game is told the GPU is past it
-+    bool InDisplayList() const { return mDepth > 0; }
-+
 +    // (diagnosis) indexed attributes looked up one vertex at a time since the
 +    // last call - their array's window was not all in memory - and reset
 +    std::uint64_t TakeSlowLookups() {
@@ -152,7 +145,7 @@ index 438c68d..2ccdf7e 100644
    private:
      void BeforeChange(std::uint32_t cause) {
          mChangeCause = cause;
-@@ -84,11 +110,40 @@ class CommandProcessor {
+@@ -84,11 +103,39 @@ class CommandProcessor {
      std::array<std::uint32_t, 8> mVatA{}, mVatB{}, mVatC{};
      std::array<std::uint32_t, 16> mArrayBase{}, mArrayStride{};
      std::vector<std::uint8_t> mExpanded;
@@ -167,7 +160,6 @@ index 438c68d..2ccdf7e 100644
 +    std::uint64_t mSlowLookups = 0;
      std::vector<std::uint32_t> mXfWords;
      int mDepth = 0;
-+    std::uint32_t mLayoutEpoch = 0;
      // DirectFormat per table, until the descriptor or a table changes
      mutable std::array<VertexFormat, 8> mFormats{};
      mutable std::uint8_t mFormatValid = 0;
@@ -281,7 +273,7 @@ index deba42a..b7b7485 100644
 +
  }  // namespace wiinx::gx
 diff --git a/src/app/main.cpp b/src/app/main.cpp
-index 0ee4922..7fd445d 100644
+index 0ee4922..6b4523b 100644
 --- a/src/app/main.cpp
 +++ b/src/app/main.cpp
 @@ -842,6 +842,31 @@ void ShowRuntimeFatalPopup(std::string_view category, std::string_view details)
@@ -601,41 +593,7 @@ index 0ee4922..7fd445d 100644
              // (off unless profiling: each sample pauses the game thread, a
              // thousand times a second - kPcSampler)
              const bool wasLive = pcSamplerLive;
-@@ -2162,6 +2339,33 @@ void SwitchWatchdogMain(void*) {
-             SwitchDumpTraceRing();
-             RuntimeCrash::WriteCrashArtifacts("noframes", "no frame drawn for eight seconds", nullptr);
-         }
-+        // And where the game, render and draw pipe threads are while no frame
-+        // comes (their pc, lr and six return addresses, module offsets: read
-+        // with tools/analysis/pcprof.py's symbols), every five seconds, to the
-+        // log that is kept - a freeze left only the guest's scheduler state
-+        // before, which says the game waits and not for what.
-+        static uint32_t frozenStackLogs = 0;
-+        if (g_gxFrameCount > 0 && gxFrozenSeconds >= 8 && ((gxFrozenSeconds - 8) % 5) == 0 && frozenStackLogs < 6) {
-+            ++frozenStackLogs;
-+            const Handle threads[3] = {g_switchMainThreadHandle,
-+                                       static_cast<Handle>(g_gxDecodeThreadHandle.load(std::memory_order_relaxed)),
-+                                       static_cast<Handle>(g_gxPipeThreadHandle.load(std::memory_order_relaxed))};
-+            static const char* const names[3] = {"game", "render", "pipe"};
-+            for (int i = 0; i < 3; ++i) {
-+                PcStackSample(i, threads[i]);
-+                if (!g_pcStackValid[i]) {
-+                    continue;
-+                }
-+                const uint32_t* w = g_pcStacks[i];
-+                char stack[256];
-+                const int n = std::snprintf(stack, sizeof(stack),
-+                                            "[wd] frozen %us, %s thread: pc +0x%x lr +0x%x frames +0x%x +0x%x +0x%x +0x%x +0x%x +0x%x",
-+                                            gxFrozenSeconds, names[i], w[2], w[3], w[4], w[5], w[6], w[7], w[8], w[9]);
-+                if (n > 0) {
-+                    SwitchDurableLog(std::string_view(stack, static_cast<size_t>(n)));
-+                }
-+            }
-+        }
-         const long long ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-                                  std::chrono::steady_clock::now() - g_switchBootStart)
-                                  .count();
-@@ -2289,6 +2493,10 @@ void StartSwitchHeartbeat() {
+@@ -2289,6 +2466,10 @@ void StartSwitchHeartbeat() {
  
  #if defined(__SWITCH__)
  extern "C" void WiinxEarlyHeapCheck(const char* stage) __attribute__((weak));
@@ -646,7 +604,7 @@ index 0ee4922..7fd445d 100644
  #endif
  
  int RuntimeMain(int argc, char** argv) {
-@@ -2321,6 +2529,10 @@ int RuntimeMain(int argc, char** argv) {
+@@ -2321,6 +2502,10 @@ int RuntimeMain(int argc, char** argv) {
      }
      SwitchNetLogInit();
      StartSwitchWatchdog();
@@ -1146,7 +1104,7 @@ index 06e8488..66dd2de 100644
  constexpr uint32_t kFpscrFx = 1u << 31;
  constexpr uint32_t kFpscrFex = 1u << 30;
 diff --git a/src/format/gx/command.cpp b/src/format/gx/command.cpp
-index 07dd6bf..49d34de 100644
+index 07dd6bf..908114b 100644
 --- a/src/format/gx/command.cpp
 +++ b/src/format/gx/command.cpp
 @@ -28,8 +28,21 @@ namespace {
@@ -1173,16 +1131,15 @@ index 07dd6bf..49d34de 100644
      }
  }
  }  // namespace
-@@ -111,6 +124,8 @@ void CommandProcessor::LoadCP(std::uint8_t reg, std::uint32_t value) {
+@@ -111,6 +124,7 @@ void CommandProcessor::LoadCP(std::uint8_t reg, std::uint32_t value) {
      }
      if (reg < 0xA0) {
          mFormatValid = 0;  // the descriptor or a table: every cached format
 +        mLayoutValid = 0;
-+        ++mLayoutEpoch;
      }
      if (reg == 0x50 || reg == 0x60) {
          mVcdSet = true;
-@@ -144,48 +159,83 @@ void CommandProcessor::LoadIndexed(std::uint8_t cmd, std::uint32_t value) {
+@@ -144,48 +158,83 @@ void CommandProcessor::LoadIndexed(std::uint8_t cmd, std::uint32_t value) {
      }
  }
  
@@ -1296,7 +1253,7 @@ index 07dd6bf..49d34de 100644
      if (directSize == 0 && draw.count != 0) {
          return false;
      }
-@@ -196,17 +246,18 @@ bool CommandProcessor::RunDraw(std::uint8_t cmd, const std::uint8_t* data, std::
+@@ -196,17 +245,18 @@ bool CommandProcessor::RunDraw(std::uint8_t cmd, const std::uint8_t* data, std::
      const std::uint8_t* in = data + pos;
      pos += streamBytes;
  
@@ -1318,7 +1275,7 @@ index 07dd6bf..49d34de 100644
              if (a.type == kDirect) {
                  continue;
              }
-@@ -216,21 +267,75 @@ bool CommandProcessor::RunDraw(std::uint8_t cmd, const std::uint8_t* data, std::
+@@ -216,21 +266,75 @@ bool CommandProcessor::RunDraw(std::uint8_t cmd, const std::uint8_t* data, std::
                  highest = index > highest ? index : highest;
              }
              const std::uint32_t array = a.attr - VaPos;
@@ -1399,7 +1356,7 @@ index 07dd6bf..49d34de 100644
                                                          : nullptr;
                      if (src) {
                          CopySmall(out, src, a.size);
-@@ -242,7 +347,7 @@ bool CommandProcessor::RunDraw(std::uint8_t cmd, const std::uint8_t* data, std::
+@@ -242,7 +346,7 @@ bool CommandProcessor::RunDraw(std::uint8_t cmd, const std::uint8_t* data, std::
              }
          }
          draw.records = mExpanded.data();
@@ -1856,149 +1813,6 @@ index 5edb72b..4e9a354 100644
                    static_cast<int>(g_audioPeak.exchange(0, std::memory_order_relaxed)));
      SwitchBootLogExternal(line);
  }
-diff --git a/src/platform/fs/dvd.cpp b/src/platform/fs/dvd.cpp
-index 271671f..4f5f274 100644
---- a/src/platform/fs/dvd.cpp
-+++ b/src/platform/fs/dvd.cpp
-@@ -13,11 +13,13 @@ extern "C" void GxNotifyGuestRamDmaWrite(uint32_t addr, uint32_t size);
- #include "ppc_runtime.h"
- #include "recomp_mod_loader.h"
- #include "runtime_config.h"
-+#include "switch_layout.h"
- #include "runtime_log.h"
- #include "../os/os_internal.h"
- #include "runtime_product.h"
- 
- #include <cstdint>
-+#include <unistd.h>
- #include <cstdlib>
- #include <atomic>
- #include <cstdio>
-@@ -305,7 +307,22 @@ static int32_t DvdReadFatal(uint32_t fileInfoPtr,
- // wakes, as the drive's interrupt would have done.
- // (off while a hang between menus is narrowed down: the dirty-state fix is
- // tested alone first)
--constexpr bool kDvdAsync = false;
-+// Off unless the player asks: sdmc:/switch/basara2-nx/dvd_async.txt (any
-+// content) switches it on, for a console that freezes for seconds where the
-+// game loads (the sync read blocks the game thread for the whole read; the
-+// player's OLED: 3.7-4.4 s at a battle's start, testing run 48). Nothing else
-+// has run it since it was written (nx-mod shipped it off, "while a hang between
-+// menus is narrowed down"), so it is a choice, not a default.
-+bool DvdAsyncEnabled() {
-+    static const bool on = [] {
-+#if defined(__SWITCH__)
-+        return access(WIINX_GAME_PATH("dvd_async.txt"), F_OK) == 0;
-+#else
-+        return false;
-+#endif
-+    }();
-+    return on;
-+}
- constexpr size_t kDvdOpenFiles = 8;
- 
- struct DvdJob {
-@@ -416,10 +433,65 @@ void DvdSubmit(std::unique_ptr<DvdJob> job) {
-     g_dvdWorker.wake.notify_one();
- }
- 
-+// A read on the calling thread, with what the worker's reads have: the files
-+// kept open (ReadExact opened, measured and closed the file for every read, a
-+// round trip to the card each), and counted - every ten seconds the log says
-+// how many reads, how many bytes and how long the game thread waited, and the
-+// slowest read, so a freeze at a load can be told from the card or the game.
-+bool HostReadTimed(const std::filesystem::path& path, uint64_t offset, uint32_t length,
-+                   std::vector<uint8_t>& destination, DvdReadContract::HostReadFailure& failure) {
-+    static std::atomic<uint64_t> windowStart{0};
-+    static uint64_t reads = 0, bytes = 0, ticks = 0, slowTicks = 0, slowOffset = 0;
-+    static uint32_t slowLength = 0;
-+    static std::string slowPath;
-+    const uint64_t start = armGetSystemTick();
-+    DvdJob job;
-+    job.path = path;
-+    job.offset = offset;
-+    job.length = length;
-+    const bool ok = DvdWorkerRead(job);
-+    const uint64_t spent = armGetSystemTick() - start;
-+    if (ok) {
-+        destination = std::move(job.data);
-+        failure = DvdReadContract::HostReadFailure::None;
-+    } else {
-+        failure = job.failure;
-+    }
-+#if defined(__SWITCH__)
-+    ++reads;
-+    bytes += length;
-+    ticks += spent;
-+    if (spent > slowTicks) {
-+        slowTicks = spent;
-+        slowOffset = offset;
-+        slowLength = length;
-+        slowPath = path.filename().string();
-+    }
-+    const uint64_t now = start + spent;
-+    if (windowStart.load(std::memory_order_relaxed) == 0) {
-+        windowStart.store(now, std::memory_order_relaxed);
-+    } else if (now - windowStart.load(std::memory_order_relaxed) >= 192000000ull) {  // 10 s of the 19.2 MHz clock
-+        const uint64_t ms = ticks * 1000ull / 19200000ull, slowMs = slowTicks * 1000ull / 19200000ull;
-+        if (ms >= 20 || slowMs >= 100) {
-+            char line[256];
-+            std::snprintf(line, sizeof(line), "[dvd] last 10 s: %llu reads, %llu KB, %llu ms in them; slowest %llu ms: %s +0x%llx len %u",
-+                          static_cast<unsigned long long>(reads), static_cast<unsigned long long>(bytes / 1024),
-+                          static_cast<unsigned long long>(ms), static_cast<unsigned long long>(slowMs), slowPath.c_str(),
-+                          static_cast<unsigned long long>(slowOffset), slowLength);
-+            SwitchBootLogExternal(line);
-+        }
-+        reads = bytes = ticks = slowTicks = slowOffset = 0;
-+        slowLength = 0;
-+        windowStart.store(now, std::memory_order_relaxed);
-+    }
-+#endif
-+    return ok;
-+}
-+
- // Async reads only once guest threads exist: before the scheduler runs there
- // is nothing to sleep on, and nothing to deliver at.
- bool DvdAsyncReady() {
--    return kDvdAsync && TryGetCpuContext() != nullptr && Memory::Read32(0x800000E4u) != 0;
-+    return DvdAsyncEnabled() && TryGetCpuContext() != nullptr && Memory::Read32(0x800000E4u) != 0;
- }
- 
- // Set while finished reads are delivered: their callbacks run there, and a
-@@ -1454,11 +1526,11 @@ extern "C" int32_t DVD__ReadAbsAsyncPrio_HLE_801628cc(uint32_t cmdBlockPtr,
-         } else {
-             std::vector<uint8_t> tempBuf;
-             DvdReadContract::HostReadFailure failure;
--            if (!DvdReadContract::ReadExact(readInfo.entry->hostPath,
--                                            readInfo.fileOffset,
--                                            readInfo.readLength,
--                                            tempBuf,
--                                            failure)) {
-+            if (!HostReadTimed(readInfo.entry->hostPath,
-+                               readInfo.fileOffset,
-+                               readInfo.readLength,
-+                               tempBuf,
-+                               failure)) {
-                 bytesRead = DvdReadFatal(cmdBlockPtr, HostPathText(readInfo.entry->hostPath),
-                                          readInfo.fileOffset, readInfo.readLength,
-                                          DvdReadContract::Describe(failure));
-@@ -1574,11 +1646,11 @@ extern "C" int32_t DVDLowRead_80166330(uint32_t buffer, uint32_t length, uint32_
- 
-     std::vector<uint8_t> tempBuf;
-     DvdReadContract::HostReadFailure failure;
--    if (!DvdReadContract::ReadExact(readInfo.entry->hostPath,
--                                    readInfo.fileOffset,
--                                    readInfo.readLength,
--                                    tempBuf,
--                                    failure)) {
-+    if (!HostReadTimed(readInfo.entry->hostPath,
-+                       readInfo.fileOffset,
-+                       readInfo.readLength,
-+                       tempBuf,
-+                       failure)) {
-         ReportDvdReadError(HostPathText(readInfo.entry->hostPath), readInfo.fileOffset,
-                            readInfo.readLength, DvdReadContract::Describe(failure));
-         return finish(false);
 diff --git a/src/platform/gpu/aurora_off_switch.cpp b/src/platform/gpu/aurora_off_switch.cpp
 index a8f923d..dcb1a1b 100644
 --- a/src/platform/gpu/aurora_off_switch.cpp
@@ -2472,34 +2286,6 @@ index 61e47aa..eeab363 100644
  // A frame presented: the GX caches age, and what has gone unused is freed.
  void gx_frame_done();
  // The next draw binds everything again, whatever changed: a new frame (its
-diff --git a/src/platform/gpu/dk_device_switch.cpp b/src/platform/gpu/dk_device_switch.cpp
-index 30b6031..bc6c47b 100644
---- a/src/platform/gpu/dk_device_switch.cpp
-+++ b/src/platform/gpu/dk_device_switch.cpp
-@@ -218,7 +218,22 @@ void frame_end() {
-   g.fence_pending[g.frame] = true;
-   g.frame = (g.frame + 1) % kFrames;
-   if (g.fence_pending[g.frame]) {
--    dkFenceWait(&g.fences[g.frame], -1);
-+    // Not for ever: a GPU that stops answering froze a game for good, its
-+    // render thread asleep here and no word of why (a player's other Switch,
-+    // 15 minutes in: the GPU's time at a frame's end went from 14 to 60 ms a
-+    // frame, then no frame at all). Waited for in two-second turns, each one
-+    // said, with whether the queue is in an error state - a GPU fault, which
-+    // never signals the fence: that one ends the game at once, with its log
-+    // kept, instead of a frozen screen that has to be closed by hand.
-+    uint32_t waited = 0;
-+    while (dkFenceWait(&g.fences[g.frame], 2000000000ll) == DkResult_Timeout) {
-+      waited += 2;
-+      const bool broken = dkQueueIsInErrorState(g.queue);
-+      log("the GPU has not finished a frame in %u s (queue in error state: %s)", waited, broken ? "yes" : "no");
-+      if (broken) {
-+        fatal("the GPU queue is in an error state (a GPU fault): the game cannot go on");
-+      }
-+    }
-     g.fence_pending[g.frame] = false;
-   }
-   release_retired(g.frame);  // that frame's work is done: what it used can go
 diff --git a/src/platform/gpu/dk_gx_renderer_switch.cpp b/src/platform/gpu/dk_gx_renderer_switch.cpp
 index 2a8d22c..62ab5c3 100644
 --- a/src/platform/gpu/dk_gx_renderer_switch.cpp
@@ -3327,24 +3113,8 @@ index 2a8d22c..62ab5c3 100644
  bool draw_converted(const State& state, uint8_t gxPrimitive, const float* vertices, uint32_t count, uint32_t width,
                      uint32_t height, const CommandProcessor::Memory& memory, const uint32_t* indices,
                      uint32_t indexCount) {
-diff --git a/src/platform/gpu/gx_native.h b/src/platform/gpu/gx_native.h
-index a1e3e36..210a2e3 100644
---- a/src/platform/gpu/gx_native.h
-+++ b/src/platform/gpu/gx_native.h
-@@ -23,6 +23,11 @@ bool initialize();
- // FIFO bytes in the order the game wrote them; a packet cut off at the end
- // waits for the rest
- void write(const uint8_t* data, size_t size);
-+// One gather-pipe word of 1, 2 or 4 bytes (the low `size` bytes of `value`,
-+// stored big-endian): write() without the array the caller built and the
-+// switch on its size - 47,000 of them a frame in a battle (testing run 46: the
-+// game thread's 4% in write() and as much again in its callers)
-+void write_word(uint32_t value, uint32_t size);
- // Everything written so far run: draws made, state current. Whatever reads
- // the result calls it first - a copy, a display list, the frame's end, a draw
- // sync; write() alone only buffers.
 diff --git a/src/platform/gpu/gx_native_switch.cpp b/src/platform/gpu/gx_native_switch.cpp
-index 7d88ab2..197e458 100644
+index 7d88ab2..af9faa7 100644
 --- a/src/platform/gpu/gx_native_switch.cpp
 +++ b/src/platform/gpu/gx_native_switch.cpp
 @@ -12,6 +12,7 @@
@@ -3426,7 +3196,7 @@ index 7d88ab2..197e458 100644
    for (const uint32_t base : {0x80000000u, 0xC0000000u, 0u}) {
      const uint32_t at = physical | base;
      if (physical != 0 && Memory::Contains(at, size)) {
-@@ -115,6 +145,200 @@ const uint8_t* guest_bytes(uint32_t address, uint32_t size) {
+@@ -115,6 +145,199 @@ const uint8_t* guest_bytes(uint32_t address, uint32_t size) {
    return nullptr;
  }
  
@@ -3455,14 +3225,13 @@ index 7d88ab2..197e458 100644
 +  wiinx::gx::FusedSource fused;  // (records: set from the arena when converted)
 +  uint32_t plan = 0;             // index in the batch's plans
 +  size_t record = 0;             // where the stream's records start in the arena
-+  const uint8_t* external = nullptr;  // or in the game's memory (a display list): not copied
 +  uint32_t first = 0, count = 0;  // the draw's vertices in the batch
 +};
 +void convert_deferred(float* vertices, const std::vector<DeferredDraw>& list,
 +                      const std::vector<wiinx::gx::ConversionPlan>& plans, const std::vector<uint8_t>& arena) {
 +  for (const DeferredDraw& d : list) {
 +    wiinx::gx::FusedSource source = d.fused;
-+    source.records = d.external ? d.external : arena.data() + d.record;
++    source.records = arena.data() + d.record;
 +    wiinx::gx::ConvertVerticesFused(plans[d.plan], source, d.count,
 +                                    vertices + static_cast<size_t>(d.first) * wiinx::gx::kVertexFloats);
 +  }
@@ -3489,7 +3258,7 @@ index 7d88ab2..197e458 100644
 +    wiinx::gx::FusedSource source = d.fused;
 +    for (uint32_t done = 0; done < d.count; done += kChunk) {
 +      const uint32_t n = d.count - done < kChunk ? d.count - done : kChunk;
-+      source.records = (d.external ? d.external : arena.data() + d.record) + static_cast<size_t>(done) * d.fused.streamSize;
++      source.records = arena.data() + d.record + static_cast<size_t>(done) * d.fused.streamSize;
 +      wiinx::gx::ConvertVerticesFused(plans[d.plan], source, n, chunk);
 +      std::memcpy(out + static_cast<size_t>(d.first + done) * wiinx::gx::kVertexFloats, chunk, n * kVertexBytes);
 +    }
@@ -3627,7 +3396,7 @@ index 7d88ab2..197e458 100644
  struct Renderer;
  void snapshot(Renderer& r, uint32_t draw);  // (below)
  
-@@ -132,6 +356,7 @@ struct Renderer {
+@@ -132,6 +355,7 @@ struct Renderer {
    wiinx::gx::State state;
    wiinx::gx::CommandProcessor::Memory memory = guest_bytes;
    wiinx::gx::CommandProcessor processor{state, memory, [this](const wiinx::gx::Draw& d) { draw(d); }};
@@ -3635,15 +3404,7 @@ index 7d88ab2..197e458 100644
    std::vector<uint8_t> pending;  // FIFO bytes not yet a whole packet
    bool passOpen = false;
    bool framePass = false;  // the open pass is begin_frame's, on the screen
-@@ -147,6 +372,7 @@ struct Renderer {
-   // first vertices, and each copy's source and target - what a picture is
-   // made of, read rather than guessed (logs/gx_trace_<frame>.txt)
-   FILE* trace = nullptr;
-+  bool inList = false;  // running a display list the game called (call_list_now)
-   uint32_t traces = 0;
-   dk::Texture* screen = nullptr;  // the swapchain image being presented (present_now)
-   // The XFBs display copies went to, as images: VI shows one of them from the
-@@ -156,6 +382,7 @@ struct Renderer {
+@@ -156,6 +380,7 @@ struct Renderer {
    struct Xfb {
      uint32_t address = 0;
      dk::Texture image;
@@ -3651,7 +3412,7 @@ index 7d88ab2..197e458 100644
      uint32_t width = 0, height = 0;
      uint32_t used = 0;  // when it was last copied into (for reuse)
    };
-@@ -184,6 +411,17 @@ struct Renderer {
+@@ -184,6 +409,16 @@ struct Renderer {
    uint16_t displayLeft = 0, displayTop = 0, displayWidth = 640, displayHeight = 480;
    dk::Texture depth;
    dk::TextureView depthView;
@@ -3665,23 +3426,20 @@ index 7d88ab2..197e458 100644
 +  bool skip = false;         // this frame is not drawn
 +  bool skippedLast = false;  // the frame before was not: never two in a row
 +  uint64_t frameBusy = 0;    // the render thread's ticks on this frame so far
-+  uint64_t lastEnd = 0;      // the tick of the last frame's end: the game's own frame time
  
    // Draws that share a state, merged into one: a menu makes thousands of tiny
    // draws a frame (a glyph, a button's corner) that differ only in their
-@@ -201,6 +439,11 @@ struct Renderer {
+@@ -201,6 +436,9 @@ struct Renderer {
    struct Batch {
      std::vector<float> vertices;
      std::vector<uint32_t> indices;
 +    std::vector<DeferredDraw> deferred;                // draws not converted yet (DeferredDraw)
 +    std::vector<wiinx::gx::ConversionPlan> plans;      // their plans, each kept once while it stays the same
 +    std::vector<uint8_t> arena;                        // their streams' records
-+    const void* planFrom = nullptr;                    // the table's plan last kept in `plans`, and
-+    uint32_t planEpoch = 0;                            // the command processor's layout epoch then
      uint32_t count = 0;      // vertices
      uint8_t primitive = 0;   // the list it draws as: triangles, lines or points
      uint64_t generation = 0;
-@@ -215,47 +458,65 @@ struct Renderer {
+@@ -215,47 +453,65 @@ struct Renderer {
      }
    }
  
@@ -3762,7 +3520,7 @@ index 7d88ab2..197e458 100644
        }
        break;
      }
-@@ -299,6 +560,9 @@ struct Renderer {
+@@ -299,6 +555,9 @@ struct Renderer {
      }
    }
  
@@ -3772,7 +3530,7 @@ index 7d88ab2..197e458 100644
    void send_batch() {
      if (batch.count == 0) {
        return;
-@@ -308,12 +572,38 @@ struct Renderer {
+@@ -308,12 +567,37 @@ struct Renderer {
      }
      if (!batch.indices.empty()) {
        const Ticks timed{g_timing.gpu};
@@ -3810,11 +3568,10 @@ index 7d88ab2..197e458 100644
 +    batch.deferred.clear();
 +    batch.plans.clear();
 +    batch.arena.clear();
-+    batch.planFrom = nullptr;
    }
  
    // What split batches, by change (ChangeCause), counted flat until the
-@@ -340,6 +630,12 @@ struct Renderer {
+@@ -340,6 +624,12 @@ struct Renderer {
    }
  
    void draw(const wiinx::gx::Draw& d) {
@@ -3827,7 +3584,7 @@ index 7d88ab2..197e458 100644
      if (!passOpen) {
        // A frame's first draw opens it: the screen as the EFB, cleared as the
        // copy clear registers say (begin_frame). VI presents it at the copy.
-@@ -388,7 +684,33 @@ struct Renderer {
+@@ -388,7 +678,27 @@ struct Renderer {
      if (batch.vertices.size() < need) {
        batch.vertices.resize(need > batch.vertices.size() * 2 ? need : batch.vertices.size() * 2);
      }
@@ -3836,21 +3593,15 @@ index 7d88ab2..197e458 100644
 +    if (d.fused && d.plan && d.plan->stride != 0 && d.fused->records && !trace && defer_enabled()) {
 +      DeferredDraw item;
 +      item.fused = *d.fused;
-+      if (batch.planFrom != d.plan || batch.planEpoch != processor.LayoutEpoch()) {
++      if (batch.plans.empty() || std::memcmp(&batch.plans.back(), d.plan, sizeof(wiinx::gx::ConversionPlan)) != 0) {
 +        batch.plans.push_back(*d.plan);
-+        batch.planFrom = d.plan;
-+        batch.planEpoch = processor.LayoutEpoch();
 +      }
 +      item.plan = static_cast<uint32_t>(batch.plans.size() - 1);
++      item.record = batch.arena.size();
 +      item.first = batch.count;
 +      item.count = d.count;
-+      if (processor.InDisplayList() || inList) {
-+        item.external = d.fused->records;  // (the game's memory: read where it is)
-+      } else {
-+        item.record = batch.arena.size();
-+        const size_t streamBytes = d.fused->streamSize * d.count;
-+        batch.arena.insert(batch.arena.end(), d.fused->records, d.fused->records + streamBytes);
-+      }
++      const size_t streamBytes = d.fused->streamSize * d.count;
++      batch.arena.insert(batch.arena.end(), d.fused->records, d.fused->records + streamBytes);
 +      batch.deferred.push_back(item);
 +      converted = d.count;
 +    } else
@@ -3862,7 +3613,7 @@ index 7d88ab2..197e458 100644
        ++counts.refused;
        return;
      }
-@@ -419,8 +741,27 @@ Renderer& renderer() {
+@@ -419,8 +729,27 @@ Renderer& renderer() {
  
  } // namespace
  
@@ -3891,17 +3642,7 @@ index 7d88ab2..197e458 100644
    return up;
  }
  
-@@ -463,7 +804,9 @@ void call_list_now(uint32_t address, uint32_t size) {
-     const Ticks timed{g_timing.cp};
-     ++g_timing.lists;
-     g_timing.listBytes += size;
-+    r.inList = true;
-     r.processor.Run(list, size);
-+    r.inList = false;
-   }
- }
- 
-@@ -660,11 +1003,13 @@ void draw_overlay(Renderer& r) {
+@@ -660,11 +989,13 @@ void draw_overlay(Renderer& r) {
  
  // The game's own pictures over the finished frame (WiinxPortMenuOverlays): each
  // a texture written again only when its pixels change, put on the screen by the
@@ -3917,7 +3658,7 @@ index 7d88ab2..197e458 100644
      uint32_t version = 0;
      bool written = false;
    };
-@@ -683,6 +1028,7 @@ void draw_port_overlays(Renderer& r) {
+@@ -683,6 +1014,7 @@ void draw_port_overlays(Renderer& r) {
      }
      if (!slot.texture.block || slot.texture.width != image.width || slot.texture.height != image.height) {
        if (slot.texture.block) {
@@ -3925,7 +3666,7 @@ index 7d88ab2..197e458 100644
          dk::destroy(slot.texture);
        }
        slot.texture = dk::create_texture(DkImageFormat_RGBA8_Unorm, image.width, image.height);
-@@ -690,6 +1036,7 @@ void draw_port_overlays(Renderer& r) {
+@@ -690,6 +1022,7 @@ void draw_port_overlays(Renderer& r) {
        if (!slot.texture.block) {
          continue;
        }
@@ -3933,7 +3674,7 @@ index 7d88ab2..197e458 100644
      }
      if (!slot.written || slot.version != image.version) {
        dk::write_texture(slot.texture, 0, 0, 0, 0, image.width, image.height, image.pixels,
-@@ -697,6 +1044,46 @@ void draw_port_overlays(Renderer& r) {
+@@ -697,6 +1030,46 @@ void draw_port_overlays(Renderer& r) {
        slot.version = image.version;
        slot.written = true;
      }
@@ -3980,7 +3721,7 @@ index 7d88ab2..197e458 100644
      const uint32_t scale = std::max<uint32_t>(image.scale, 1);
      const int32_t x = std::max<int32_t>(image.x, 0), y = std::max<int32_t>(image.y, 0);
      const uint32_t width = std::min<uint32_t>(image.width * scale, r.screen->width - std::min<uint32_t>(x, r.screen->width));
-@@ -720,52 +1107,59 @@ void draw_port_overlays(Renderer& r) {
+@@ -720,52 +1093,59 @@ void draw_port_overlays(Renderer& r) {
  void copy_display_now(uint32_t address, bool clear) {
    Renderer& r = renderer();
    flush_now();
@@ -4084,7 +3825,7 @@ index 7d88ab2..197e458 100644
      }
    }
    r.clearNext = clear;
-@@ -831,6 +1225,8 @@ void copy_display_now(uint32_t address, bool clear) {
+@@ -831,6 +1211,8 @@ void copy_display_now(uint32_t address, bool clear) {
      static uint64_t last = armGetSystemTick();
      const uint64_t now = armGetSystemTick();
      const uint64_t cp = g_timing.cp, gpu = g_timing.gpu;
@@ -4093,7 +3834,7 @@ index 7d88ab2..197e458 100644
      static uint64_t bytesBefore = 0, writesBefore = 0;
      const uint64_t bytes = g_timing.fifoBytes.load(std::memory_order_relaxed);
      const uint64_t writes = g_timing.fifoWrites.load(std::memory_order_relaxed);
-@@ -839,6 +1235,21 @@ void copy_display_now(uint32_t address, bool clear) {
+@@ -839,6 +1221,21 @@ void copy_display_now(uint32_t address, bool clear) {
              static_cast<unsigned long long>(g_timing.presents),
              static_cast<unsigned long long>(ticks_us(g_timing.acquire) / 1000),
              static_cast<unsigned long long>(ticks_us(g_timing.frameDone) / 1000));
@@ -4115,7 +3856,7 @@ index 7d88ab2..197e458 100644
      // (the GPU draws are sent from inside the command processor's run: its own
      // share is the difference)
      dk::log("gx-native: time: last 60 frames in %llu ms; render thread busy %llu ms (commands %llu, GPU draws "
-@@ -869,6 +1280,7 @@ void copy_display_now(uint32_t address, bool clear) {
+@@ -869,6 +1266,7 @@ void copy_display_now(uint32_t address, bool clear) {
        stats.presents = static_cast<uint32_t>(g_timing.presents);
        stats.acquireWaitUs = static_cast<uint32_t>(ticks_us(g_timing.acquire));
        stats.gpuWaitUs = static_cast<uint32_t>(ticks_us(g_timing.frameDone));
@@ -4123,7 +3864,7 @@ index 7d88ab2..197e458 100644
        WiinxPortMenuRenderStats(&stats);
      }
      last = now;
-@@ -877,6 +1289,8 @@ void copy_display_now(uint32_t address, bool clear) {
+@@ -877,6 +1275,8 @@ void copy_display_now(uint32_t address, bool clear) {
      g_timing.cp = g_timing.gpu = g_timing.busy = 0;
      g_timing.acquire = g_timing.frameDone = g_timing.presents = 0;
      g_timing.lists = g_timing.listBytes = 0;
@@ -4132,7 +3873,7 @@ index 7d88ab2..197e458 100644
      std::fill(r.splits.begin(), r.splits.end(), 0u);
      total = {};
    }
-@@ -895,10 +1309,17 @@ void present_now(uint32_t address) {
+@@ -895,10 +1295,17 @@ void present_now(uint32_t address) {
    if (!initialize()) {
      return;
    }
@@ -4150,7 +3891,7 @@ index 7d88ab2..197e458 100644
      dk::end_pass();
    }
    ++g_timing.presents;
-@@ -915,15 +1336,34 @@ void present_now(uint32_t address) {
+@@ -915,15 +1322,34 @@ void present_now(uint32_t address) {
      std::fclose(r.trace);
      r.trace = nullptr;
    }
@@ -4189,7 +3930,7 @@ index 7d88ab2..197e458 100644
      // The game's own screenshot (WiinxPortMenuScreenshotRequested): the XFB
      // read back as drawn, before the frame counter and menu go over it. The
      // queue is waited for here, once - a hitch of a frame or two.
-@@ -953,9 +1393,13 @@ void present_now(uint32_t address) {
+@@ -953,9 +1379,13 @@ void present_now(uint32_t address) {
    }
    draw_overlay(r);
    draw_port_overlays(r);
@@ -4204,7 +3945,7 @@ index 7d88ab2..197e458 100644
      dk::gx_frame_done();
    }
    r.screen = nullptr;
-@@ -989,6 +1433,7 @@ void snapshot(Renderer& r, uint32_t draw) {
+@@ -989,6 +1419,7 @@ void snapshot(Renderer& r, uint32_t draw) {
      return;
    }
    r.send_batch();
@@ -4212,7 +3953,7 @@ index 7d88ab2..197e458 100644
    dk::end_pass();
    dk::Texture& image = r.snapTextures[r.snaps.size()];
    if (!image.block) {
-@@ -1027,6 +1472,9 @@ void copy_tex_now(uint32_t address, uint16_t left, uint16_t top, uint16_t srcWid
+@@ -1027,6 +1458,9 @@ void copy_tex_now(uint32_t address, uint16_t left, uint16_t top, uint16_t srcWid
                    uint16_t width, uint16_t height, bool clear, uint32_t format, const uint8_t* vfilter) {
    Renderer& r = renderer();
    flush_now();
@@ -4222,7 +3963,7 @@ index 7d88ab2..197e458 100644
    if (!r.passOpen) {
      begin_frame();  // a copy of an EFB nothing was drawn into yet: its clear
    }
-@@ -1034,6 +1482,7 @@ void copy_tex_now(uint32_t address, uint16_t left, uint16_t top, uint16_t srcWid
+@@ -1034,6 +1468,7 @@ void copy_tex_now(uint32_t address, uint16_t left, uint16_t top, uint16_t srcWid
      return;
    }
    r.send_batch();  // what it copies includes every draw before it
@@ -4230,29 +3971,16 @@ index 7d88ab2..197e458 100644
    // The copy reads what the pass drew, so the pass ends first, and reopens on
    // the same image afterwards - kept, or cleared as the copy asks.
    dk::end_pass();
-@@ -1138,6 +1587,21 @@ void copy_tex_now(uint32_t address, uint16_t left, uint16_t top, uint16_t srcWid
+@@ -1138,6 +1573,8 @@ void copy_tex_now(uint32_t address, uint16_t left, uint16_t top, uint16_t srcWid
  // what was being read. The frame's end lets one frame be in flight at most.
  constexpr bool kThreaded = true;
  constexpr bool kDrawDoneWaits = true;
 +// frameskip: a frame whose render took longer than this, the game waiting
 +constexpr uint64_t kSkipAboveUs = 16000;
-+// Auto: a frame that cost the render thread this much - well over a 60 Hz frame,
-+// the frame's own work and its waits for the draw pipe - and the next is not
-+// drawn. The game was meant to be "waiting" here (gameWaiting), but it waits at
-+// the FIFO breakpoint instead (since build 13), so that never held and nothing
-+// was ever skipped, whatever the clocks: at stock clocks a crowded battle ran in
-+// slow motion at 35 fps (testing run 45). Skipping lets the game run at its 60.
-+constexpr uint64_t kAutoSkipAboveUs = 25000;
-+// The 30 fps cap (mode 2) used to leave every other frame undrawn whatever the
-+// game's speed: a crowded battle the game itself ran at 38 fps on the
-+// overclocked console was shown at 19 (testing run 47). Now it skips only while
-+// the game runs faster than this - a frame under 19 ms, over 52 fps - so a game
-+// that cannot make 60 is shown as it runs, and one that can is held to ~30.
-+constexpr uint64_t kCapSkipBelowUs = 19000;
  
  namespace {
  struct Packet {
-@@ -1150,10 +1614,44 @@ struct Packet {
+@@ -1150,10 +1587,44 @@ struct Packet {
    uint8_t vfilter[7] = {};
  };
  
@@ -4298,7 +4026,7 @@ index 7d88ab2..197e458 100644
    std::vector<std::vector<uint8_t>> spare;  // byte buffers handed back, for reuse
    bool busy = false;
    uint64_t framesQueued = 0, framesDone = 0;
-@@ -1164,6 +1662,10 @@ struct RenderThread {
+@@ -1164,6 +1635,10 @@ struct RenderThread {
    uint32_t gameWaiting = 0;
    std::vector<uint8_t> pending;  // (game thread only) bytes not queued yet
    std::once_flag started;
@@ -4309,7 +4037,7 @@ index 7d88ab2..197e458 100644
  } g_thread;
  
  void run(Packet& p) {
-@@ -1187,29 +1689,111 @@ void loop() {
+@@ -1187,29 +1662,108 @@ void loop() {
    std::unique_lock<std::mutex> held(g_thread.lock);
    for (;;) {
      g_thread.renderWaiting = true;
@@ -4406,11 +4134,8 @@ index 7d88ab2..197e458 100644
 +      // it took longer than a 60 Hz frame while the game thread waited for it
 +      // (mode 2: every other frame, whatever the load)
 +      const uint32_t mode = WiinxPortMenuFrameskip ? WiinxPortMenuFrameskip() : 0u;
-+      const bool behind = ticks_us(r.frameBusy) > (g_thread.gameWaiting != 0 ? kSkipAboveUs : kAutoSkipAboveUs);
-+      const uint64_t endTick = armGetSystemTick();
-+      const uint64_t interval = r.lastEnd != 0 ? ticks_us(endTick - r.lastEnd) : 1000000;
-+      r.lastEnd = endTick;
-+      r.skip = mode == 2 ? !r.skip && (interval < kCapSkipBelowUs || behind) : mode == 1 && !r.skip && behind;
++      const bool behind = g_thread.gameWaiting != 0 && ticks_us(r.frameBusy) > kSkipAboveUs;
++      r.skip = mode == 2 ? !r.skip : mode == 1 && !r.skip && behind;
 +      r.frameBusy = 0;
      }
      // (a frame queues hundreds of packets - one before every display list
@@ -4431,7 +4156,7 @@ index 7d88ab2..197e458 100644
        if (g_thread.gameWaiting != 0) {
          g_thread.idle.notify_all();
        }
-@@ -1217,13 +1801,20 @@ void loop() {
+@@ -1217,13 +1771,20 @@ void loop() {
    }
  }
  
@@ -4454,7 +4179,7 @@ index 7d88ab2..197e458 100644
      wake = g_thread.renderWaiting;
    }
    // (a render thread not asleep looks at the queue again before it sleeps:
-@@ -1234,7 +1825,23 @@ void push(Packet&& p) {
+@@ -1234,7 +1795,23 @@ void push(Packet&& p) {
  }
  
  // what the game thread wrote since the last packet, as a packet
@@ -4478,7 +4203,7 @@ index 7d88ab2..197e458 100644
    if (g_thread.pending.empty()) {
      return;
    }
-@@ -1269,12 +1876,61 @@ extern "C" bool WiinxGxRenderIdle() {
+@@ -1269,12 +1846,61 @@ extern "C" bool WiinxGxRenderIdle() {
    return g_thread.queue.empty() && !g_thread.busy;
  }
  
@@ -4541,7 +4266,7 @@ index 7d88ab2..197e458 100644
  }
  }  // namespace
  
-@@ -1285,8 +1941,52 @@ void write(const uint8_t* data, size_t size) {
+@@ -1285,8 +1911,24 @@ void write(const uint8_t* data, size_t size) {
    }
    g_timing.fifoBytes.store(g_timing.fifoBytes.load(std::memory_order_relaxed) + size, std::memory_order_relaxed);
    g_timing.fifoWrites.store(g_timing.fifoWrites.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
@@ -4565,38 +4290,10 @@ index 7d88ab2..197e458 100644
 +  }
 +  g_fifoStage.used += size;
 +  if (g_thread.pending.size() + g_fifoStage.used >= kRunBatch) {
-+    push_bytes();
-+  }
-+}
-+
-+void write_word(uint32_t value, uint32_t size) {
-+  if (!kThreaded) {
-+    const uint8_t bytes[4] = {static_cast<uint8_t>(value >> 24), static_cast<uint8_t>(value >> 16),
-+                              static_cast<uint8_t>(value >> 8), static_cast<uint8_t>(value)};
-+    write_now(bytes + (4 - size), size);
-+    return;
-+  }
-+  g_timing.fifoBytes.store(g_timing.fifoBytes.load(std::memory_order_relaxed) + size, std::memory_order_relaxed);
-+  g_timing.fifoWrites.store(g_timing.fifoWrites.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
-+  if (g_fifoStage.used + size > sizeof(g_fifoStage.bytes)) [[unlikely]] {
-+    stage_flush();
-+  }
-+  uint8_t* out = g_fifoStage.bytes + g_fifoStage.used;
-+  if (size == 4) {
-+    const uint32_t be = __builtin_bswap32(value);
-+    std::memcpy(out, &be, 4);
-+  } else if (size == 2) {
-+    const uint16_t be = __builtin_bswap16(static_cast<uint16_t>(value));
-+    std::memcpy(out, &be, 2);
-+  } else {
-+    out[0] = static_cast<uint8_t>(value);
-+  }
-+  g_fifoStage.used += size;
-+  if (g_thread.pending.size() + g_fifoStage.used >= kRunBatch) [[unlikely]] {
      push_bytes();
    }
  }
-@@ -1387,12 +2087,18 @@ void end_frame(uint32_t xfb) {
+@@ -1387,12 +2029,18 @@ void end_frame(uint32_t xfb) {
    p.kind = Packet::Kind::EndFrame;
    p.a = xfb;
    push(std::move(p));
@@ -4617,7 +4314,7 @@ index 7d88ab2..197e458 100644
    --g_thread.gameWaiting;
  }
  
-@@ -1400,8 +2106,10 @@ wiinx::gx::State& state() { return renderer().state; }
+@@ -1400,8 +2048,10 @@ wiinx::gx::State& state() { return renderer().state; }
  
  Counts take_counts() {
    Renderer& r = renderer();
@@ -4629,21 +4326,6 @@ index 7d88ab2..197e458 100644
    return c;
  }
  
-diff --git a/src/platform/gx/gx_stubs.cpp b/src/platform/gx/gx_stubs.cpp
-index fd15158..0450374 100644
---- a/src/platform/gx/gx_stubs.cpp
-+++ b/src/platform/gx/gx_stubs.cpp
-@@ -52,9 +52,7 @@ void NativeFifoWrite(uint32_t value, uint32_t size) {
-         WriteDisplayListData(value, size);
-         return;
-     }
--    const uint8_t bytes[4] = {static_cast<uint8_t>(value >> 24), static_cast<uint8_t>(value >> 16),
--                              static_cast<uint8_t>(value >> 8), static_cast<uint8_t>(value)};
--    dol::gx_native::write(bytes + (4 - size), size);
-+    dol::gx_native::write_word(value, size);
- }
- }  // namespace
- extern "C" void GX_HLE_FIFO_Write32(uint32_t val) { NativeFifoWrite(val, 4); }
 diff --git a/src/platform/input/native_input_switch.cpp b/src/platform/input/native_input_switch.cpp
 index eb07275..486f5ef 100644
 --- a/src/platform/input/native_input_switch.cpp
